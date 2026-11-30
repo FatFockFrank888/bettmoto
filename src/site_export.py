@@ -162,3 +162,15 @@ def build_site(
         (out_dir / "index.html").write_text(html, encoding="utf-8")
     else:
         log.warning("%s saknas - sajten byggs utan startsida.", index_src)
+    # Installerbar app (PWA): manifest, service worker och ikoner kopieras som de är. sw.js får ett
+    # unikt bygg-id så att en ny version av sajten tar över direkt och gamla cachade filer rensas.
+    import shutil
+    for name in ("manifest.webmanifest", "sw.js"):
+        src = web_src / name
+        if src.exists():
+            text = src.read_text(encoding="utf-8")
+            if name == "sw.js":
+                text = text.replace("__BUILD_ID__", now.strftime("%Y%m%d%H%M%S"))
+            (out_dir / name).write_text(text, encoding="utf-8")
+    if (web_src / "icons").is_dir():
+        shutil.copytree(web_src / "icons", out_dir / "icons", dirs_exist_ok=True)

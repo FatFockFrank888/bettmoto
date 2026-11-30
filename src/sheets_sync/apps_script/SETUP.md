@@ -98,6 +98,24 @@ Gör i den här ordningen (annars avvisas spel under tiden):
 5. Uppdatera GitHub Secrets direkt efteråt: `python scripts/rotate_secrets.py --push-github`
    (läser `.env` och kör `gh secret set` för de två hemligheterna).
 
+---
+
+## Pålitlig utlösare (2026-11-30) - två tidsstyrda utlösare i Apps Script
+
+GitHubs eget schema startade nästan inga körningar för det här repot. Apps Script startar dem i
+stället (gratis, garanterat), med samma `GITHUB_PAT` som "Ta spelet" redan använder.
+
+1. Ersätt hela `Code.gs` i Apps Script med den nya filen och spara (ingen ny deploy behövs för
+   utlösare - de körs direkt i projektet).
+2. Klicka på klockan **Triggers** (Utlösare) i vänstermenyn -> **Add Trigger**:
+   - Funktion: `tick30`, Deployment: **Head**, Event source: **Time-driven**,
+     Type: **Minutes timer**, Interval: **Every 30 minutes** -> Save.
+3. **Add Trigger** igen: funktion `tick5`, Time-driven, Minutes timer, **Every 5 minutes** -> Save.
+4. Första gången ber Google om behörighet att anropa externa tjänster (UrlFetch) - godkänn med ditt
+   eget konto.
+5. Kontroll: inom 5 minuter ska "Kolla Telegram-knapptryck" synas under Actions i repot med
+   händelsen `repository_dispatch`.
+
 ### D. Slå på GitHub Pages för repot
 
 Settings → Pages (i `FatFockFrank888/bettmoto` på GitHub) → **Source**: välj **GitHub Actions**

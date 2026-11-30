@@ -41,6 +41,15 @@ jobs:
           STAT_API_KEY: ${{ secrets.STAT_API_KEY }}
         run: python main.py --mode update-db
 
+      # Daglig sammanfattning (gårdagens resultat, öppna spel, ROI) till Telegram - läser bara
+      # databasen, ändrar inget. Får aldrig stoppa resten av körningen.
+      - name: Daglig sammanfattning till Telegram
+        continue-on-error: true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python main.py --mode daily-summary
+
       - name: Spara databas till cache
         if: always()
         uses: actions/cache/save@v4

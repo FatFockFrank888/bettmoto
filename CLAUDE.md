@@ -223,6 +223,19 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
 - **GitHub-schemat** hade aldrig startat (nytt repo) - omregistrerat genom att ändra workflow-
   filerna (commit 8fb45f1), första schemalagda körningen 13:16 UTC samma dag.
 
+## 11. APP, DAGLIG SAMMANFATTNING, PÅLITLIG UTLÖSARE (2026-11-30)
+- **Installerbar app (PWA)**: `web/manifest.webmanifest`, `web/sw.js` (nätet först, cache som
+  reserv offline), ikoner i `web/icons/` (genereras av `scripts/make_icons.py`, committade).
+  `site_export.py` kopierar dem och sätter ett unikt bygg-id i sw.js. Android: "Installera app"-
+  knapp; iPhone: Safari -> Dela -> Lägg till på hemskärmen.
+- **Daglig sammanfattning** (`src/notifications/daily_summary.py`, `--mode daily-summary`) skickas
+  till Telegram i `update-db.yml` (06:13 UTC): gårdagens resultat, öppna spel, ROI, skuggspel, länk.
+- **GitHubs schema är opålitligt för repot** (0 körningar första 10 h, därefter enstaka). Pålitlig
+  utlösare: Apps Script `tick30`/`tick5` (tidsstyrda utlösare) -> `repository_dispatch`
+  (`live-and-grade.yml` types [tick30], `poll-telegram.yml` types [tick5]). GitHubs schema ligger
+  kvar som reserv. Live Tennis API skyddas av en dagsbudget i databasen (`LIVE_TENNIS_DAILY_BUDGET`
+  = 90 < gratisgränsen 100) oavsett hur många körningar som startas.
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.

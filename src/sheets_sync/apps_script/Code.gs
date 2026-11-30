@@ -147,6 +147,32 @@ function _dispatchBetTaken(sport, matchId, market, selection) {
   });
 }
 
+// PÅLITLIG UTLÖSARE (2026-11-30): GitHubs eget schema visade sig opålitligt för det här repot
+// (inga schemalagda körningar alls de första 10 timmarna, därefter enstaka). Två tidsstyrda
+// Apps Script-utlösare (Triggers -> Add trigger, se SETUP.md) startar körningarna i stället via
+// repository_dispatch - Google kör dem garanterat, gratis, med samma GITHUB_PAT som "Ta spelet".
+//   tick30: var 30:e minut -> live-and-grade.yml (analys, rättning, sajt)
+//   tick5:  var 5:e minut  -> poll-telegram.yml (Telegram-knapptryck)
+function tick30() { _dispatchEvent("tick30", {}); }
+function tick5() { _dispatchEvent("tick5", {}); }
+
+function _dispatchEvent(eventType, payload) {
+  const pat = PropertiesService.getScriptProperties().getProperty("GITHUB_PAT");
+  if (!pat) {
+    throw new Error("GITHUB_PAT saknas i Script Properties - se SETUP.md.");
+  }
+  const resp = UrlFetchApp.fetch("https://api.github.com/repos/" + GITHUB_REPO + "/dispatches", {
+    method: "post",
+    contentType: "application/json",
+    headers: {Authorization: "Bearer " + pat, Accept: "application/vnd.github+json"},
+    muteHttpExceptions: true,
+    payload: JSON.stringify({event_type: eventType, client_payload: payload}),
+  });
+  if (resp.getResponseCode() !== 204) {
+    throw new Error("GitHub dispatch " + eventType + " svarade " + resp.getResponseCode() + ": " + resp.getContentText());
+  }
+}
+
 function _rowKey(matchId, market, selection) {
   return matchId + "|" + market + "|" + selection;
 }

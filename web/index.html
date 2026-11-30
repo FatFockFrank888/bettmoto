@@ -4,6 +4,14 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>BettMoto</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0a0e13">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="BettMoto">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
@@ -38,6 +46,12 @@ nav.tabs button.active { color: var(--text); border-bottom-color: var(--accent);
 nav.tabs .count { font-size: 11px; color: var(--text-faint); margin-left: 5px; }
 .spacer { flex: 1; }
 .updated { font-size: 12px; color: var(--text-dim); }
+.install { display: none; border: 1px solid var(--accent); background: transparent; color: var(--accent);
+  font: 600 12.5px 'Inter', sans-serif; padding: 6px 14px; border-radius: 999px; cursor: pointer; }
+.install.show { display: inline-block; }
+.offline { display: none; font-size: 11.5px; color: var(--gold); }
+.offline.show { display: inline; }
+body { padding-top: env(safe-area-inset-top); }
 main { max-width: 1320px; margin: 0 auto; padding: 24px 28px 70px; }
 .view { display: none; } .view.active { display: block; }
 .grid2 { display: grid; grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr); gap: 22px; align-items: start; }
@@ -166,6 +180,8 @@ tr:last-child td { border-bottom: none; }
       <button data-sport="tennis">Tennis</button>
     </div>
     <div class="spacer"></div>
+    <span class="offline" id="offline">Offline – visar senast hämtade data</span>
+    <button class="install" id="install">Installera app</button>
     <div class="updated" id="updated"></div>
   </div>
   <nav class="tabs" id="tabs">
@@ -473,6 +489,25 @@ document.getElementById("tabs").addEventListener("click", ev => {
 });
 load();
 setInterval(load, REFRESH_MS);
+
+// Installerbar app (PWA): service worker + "Installera app" när webbläsaren erbjuder det (Android/
+// Chrome/Edge). På iPhone: Safari -> Dela -> "Lägg till på hemskärmen" (iOS har ingen sådan knapp).
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+}
+let deferredPrompt = null;
+const installBtn = document.getElementById("install");
+window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); deferredPrompt = e; installBtn.classList.add("show"); });
+installBtn.addEventListener("click", async () => {
+  if (!deferredPrompt) return;
+  deferredPrompt.prompt();
+  await deferredPrompt.userChoice;
+  deferredPrompt = null;
+  installBtn.classList.remove("show");
+});
+window.addEventListener("appinstalled", () => installBtn.classList.remove("show"));
+const setOffline = () => document.getElementById("offline").classList.toggle("show", !navigator.onLine);
+window.addEventListener("online", setOffline); window.addEventListener("offline", setOffline); setOffline();
 </script>
 </body>
 </html>

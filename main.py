@@ -334,6 +334,22 @@ def _tennis_analysis_fn(names: dict[str, str], games: dict[str, list], iocs: dic
     return build
 
 
+# Live Tennis API:s gratisnivå: 100 anrop/dygn (verifierat). Botten kan startas både av GitHubs eget
+# schema och av Apps Scripts tick30 - en egen räknare i databasen garanterar att gränsen aldrig nås,
+# oavsett hur många körningar som startas (lager 2, Sackmann-underlaget, tar över när budgeten är slut).
+LIVE_TENNIS_DAILY_BUDGET: int = 90
+
+
+def _live_tennis_budget_ok(db: DatabaseManager, now: datetime) -> bool:
+    used = db.get_setting(f"lta_calls_{now.strftime('%Y%m%d')}")
+    return int(used or 0) < LIVE_TENNIS_DAILY_BUDGET
+
+
+def _count_live_tennis_call(db: DatabaseManager, now: datetime) -> None:
+    key = f"lta_calls_{now.strftime('%Y%m%d')}"
+    db.set_setting(key, str(int(db.get_setting(key) or 0) + 1))
+
+
 def mode_live_tennis(
     db: DatabaseManager, bankroll_sek: float, telegram_token: Optional[str] = None,
     telegram_chat_id: Optional[str] = None,
@@ -376,7 +392,11 @@ def mode_live_tennis(
             kambi_matches = {}
 
         live_tennis_matches: list = []
-        if live_tennis_api_key:
+        if live_tennis_api_key and not _live_tennis_budget_ok(db, now):
+            log.warning("Live Tennis API: dagsbudgeten (%d anrop) är förbrukad - använder det Sackmann-härledda "
+                        "underlaget (lager 2) resten av dygnet.", LIVE_TENNIS_DAILY_BUDGET)
+        elif live_tennis_api_key:
+            _count_live_tennis_call(db, now)
             try:
                 live_tennis_matches = lta.fetch_matches(tour, live_tennis_api_key, status="upcoming")
             except Exception:
@@ -811,7 +831,7 @@ def mode_live_nba(
 def main() -> None:
     load_dotenv()
     parser = argparse.ArgumentParser(description="BettMoto - kvantitativ sportbettingmotor")
-    parser.add_argument("--mode", choices=["live", "grade", "update-db", "process-taken", "build-site", "poll-telegram"], required=True)
+    parser.add_argument("--mode", choices=["live", "grade", "update-db", "process-taken", "build-site", "poll-telegram", "daily-summary"], required=True)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -857,6 +877,13 @@ def main() -> None:
         log.info("live (NBA): %s", nba_counts)
     elif args.mode == "build-site":
         mode_build_site(db, webhook_url=webhook_url, take_secret=os.environ.get("TAKE_SECRET") or None)
+    elif args.mode == "daily-summary":
+        if not telegram_token or not telegram_chat_id:
+            log.warning("daily-summary: TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID saknas - hoppar över.")
+        else:
+            from src.notifications.daily_summary import send_daily_summary
+            ok = send_daily_summary(db, telegram_token, telegram_chat_id)
+            log.info("daily-summary: %s", "skickad" if ok else "kunde INTE skickas")
     elif args.mode == "poll-telegram":
         if not telegram_token or not telegram_chat_id:
             log.warning("poll-telegram: TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID saknas - hoppar över.")

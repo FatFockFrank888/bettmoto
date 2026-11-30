@@ -100,3 +100,21 @@ def test_build_site_tolerates_missing_index_html(tmp_path):
     out_dir = tmp_path / "site"
     build_site(db, out_dir, now=NOW, web_src=tmp_path / "no_web_here", fetch=lambda u: {"events": []})
     assert not (out_dir / "index.html").exists()   # ingen krasch, bara ingen startsida skriven
+
+
+def test_build_site_copies_pwa_files_with_unique_build_id(tmp_path):
+    from pathlib import Path
+    web = Path(__file__).resolve().parents[1] / "web"
+    db = DatabaseManager(tmp_path / "db.sqlite")
+    out = tmp_path / "site"
+    build_site(db, out, now=NOW, web_src=web, fetch=lambda u: {"events": []})
+    for f in ("index.html", "manifest.webmanifest", "sw.js", "icons/icon-192.png", "icons/icon-512.png",
+              "icons/maskable-512.png", "icons/apple-touch-icon.png"):
+        assert (out / f).exists(), f
+    sw = (out / "sw.js").read_text(encoding="utf-8")
+    assert "__BUILD_ID__" not in sw and NOW.strftime("%Y%m%d%H%M%S") in sw
+    manifest = json.loads((out / "manifest.webmanifest").read_text(encoding="utf-8"))
+    assert manifest["display"] == "standalone" and manifest["start_url"] == "./"
+    assert {i["sizes"] for i in manifest["icons"]} == {"192x192", "512x512"}
+    html = (out / "index.html").read_text(encoding="utf-8")
+    assert 'rel="manifest"' in html and 'serviceWorker' in html
