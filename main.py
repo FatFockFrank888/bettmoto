@@ -779,7 +779,7 @@ def mode_live_nba(
                 selection.notes.append(f"Osäkra rotationsspelare ({'; '.join(key_q)}) - inget riktigt spel, "
                                        "bara skuggspel.")
                 counts["blocked_questionable"] = counts.get("blocked_questionable", 0) + 1
-                selection.shadows = [d.model_copy(update={"stealth_status": "REJECT_LOW_EDGE"}) for d in selection.picks]
+                selection.shadows += [d.model_copy(update={"stealth_status": "REJECT_LOW_EDGE"}) for d in selection.picks]
                 selection.picks = []
             _record_selection(selection, db, telegram_token, telegram_chat_id, counts, f"NBA {match.event_id}")
         except Exception:

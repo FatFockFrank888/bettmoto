@@ -263,7 +263,8 @@ def build_team_inputs(
         "pace_last10": last10["pace"], "pace_season": season["pace"],
         "ortg": season["offensive_rating"], "drtg": season["defensive_rating"],
         "is_back_to_back": is_back_to_back,
-        "n_games": len(recent),   # urvalets storlek - styr regressionen mot ligasnittet
+        # urvalets storlek (matcher MED ORtg, samma som snittet bygger på) - styr regressionen
+        "n_games": sum(1 for r in recent if r.offensive_rating is not None),
     }
 
 
