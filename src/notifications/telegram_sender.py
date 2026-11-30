@@ -157,6 +157,19 @@ def answer_callback_query(token: str, callback_query_id: str, text: str, post: P
                {"callback_query_id": callback_query_id, "text": text}) is not None
 
 
+def format_withdrawal_text(row: dict, reason: str) -> str:
+    market = MARKET_LABELS.get(row["market"], row["market"])
+    unit = " games" if row.get("sport") == "tennis" and row["market"] != "h2h" else ""
+    return (f"⚠️ Förslaget dras tillbaka\n🎯 {row['match_name']}\n{market}: {row['selection']}{unit} @ {row['odds']:.2f}\n"
+            f"Skäl: {reason}\nTa inte spelet. \"Ta spelet\" på det här förslaget avvisas nu.")
+
+
+def send_text(token: str, chat_id: str, text: str, post: PostFn = http_post_json) -> bool:
+    resp = post(TELEGRAM_API.format(token=token, method="sendMessage"),
+                {"chat_id": chat_id, "text": text, "disable_web_page_preview": True})
+    return resp is not None and not (isinstance(resp, dict) and resp.get("ok") is False)
+
+
 def send_confirmation(
     token: str, chat_id: str, match_name: str, selection: str, stake_sek: float, post: PostFn = http_post_json,
 ) -> bool:

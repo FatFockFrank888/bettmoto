@@ -101,7 +101,8 @@ from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 
-from src.agents.bet_selector import MatchContext, ProbFn, evaluate_lines, select_bets
+from src.agents.suggestion_review import anomaly_block
+from src.agents.bet_selector import MatchContext, ProbFn, evaluate_lines, select_bets, selection_label
 from src.agents.decision_engine import KeyFactor
 from src.agents.injury_classifier import classify_news_items
 from src.analysis.recent_form import analysis_payload, nba_recent_games, tennis_recent_games
@@ -256,6 +257,7 @@ def mode_poll_telegram(
             counts["not_found"] += 1
             answer_callback_query(telegram_token, req.callback_query_id,
                                   "Matchen har redan startat - förslaget gäller inte längre." if status == "EXPIRED"
+                                  else "Förslaget är indraget - analysen står inte längre för det." if status == "WITHDRAWN"
                                   else "Hittades inte (redan taget?).")
     if new_offset is not None:
         db.set_setting("telegram_last_update_id", str(new_offset))
@@ -281,6 +283,10 @@ def mode_process_taken(
         return "POST_FAILED"
     status = confirm_and_publish(match_id, market, selection, sport, db, webhook_url, secret=webhook_secret)
     log.info("process-taken: %s/%s/%s -> %s", match_id, market, selection, status)
+    if status == "WITHDRAWN" and telegram_token and telegram_chat_id:
+        from src.notifications.telegram_sender import send_text
+        send_text(telegram_token, telegram_chat_id,
+                  f"Inte bokfört: förslaget {selection} var redan indraget - analysen står inte längre för det.")
     if status == "PUBLISHED" and telegram_token and telegram_chat_id:
         row = db.get_match(match_id, market, selection)
         if row is not None:
@@ -318,6 +324,36 @@ def _snapshot_main_lines(db: DatabaseManager, decisions: list, side_a_name: str)
         db.upsert_line_snapshots(rows)
     except Exception:
         log.exception("Kunde inte spara huvudlinjer för utvärdering - påverkar inte spelen.")
+
+
+def _offered(lines: list, names: dict[str, str]) -> set[tuple[str, str]]:
+    """{(market, selection)} som bolagen erbjuder i den här körningen - samma etiketter som besluten."""
+    return {(ln.market, selection_label(ln, names)[0]) for ln in lines}
+
+
+def _review_open_suggestions(db: DatabaseManager, match_id: str, decisions: list, blocked: Optional[str],
+                             telegram_token: Optional[str], telegram_chat_id: Optional[str], counts: dict,
+                             offered: Optional[set[tuple[str, str]]] = None) -> None:
+    """Drar tillbaka matchens öppna förslag som den nya analysen inte längre står för (se
+    src/agents/suggestion_review.py). Får aldrig stoppa analysen."""
+    from src.agents.suggestion_review import withdraw_reason
+    from src.notifications.telegram_sender import format_withdrawal_text, send_text
+    try:
+        for row in db.get_bets_for_match(match_id):
+            if row["status"] != "SUGGESTED" or row.get("is_shadow"):
+                continue
+            reason = withdraw_reason(row, decisions, blocked, offered)
+            if reason is None or not db.withdraw_suggestion(match_id, row["market"], row["selection"], reason):
+                continue
+            counts["withdrawn"] = counts.get("withdrawn", 0) + 1
+            log.warning("Förslag indraget: %s %s/%s - %s", match_id, row["market"], row["selection"], reason)
+            if telegram_token and telegram_chat_id:
+                try:   # ett Telegram-fel får inte stoppa prövningen av matchens övriga förslag
+                    send_text(telegram_token, telegram_chat_id, format_withdrawal_text(row, reason))
+                except Exception:
+                    log.exception("Telegram-besked om indraget förslag kunde inte skickas (%s).", match_id)
+    except Exception:
+        log.exception("Kunde inte pröva öppna förslag för %s - fortsätter.", match_id)
 
 
 def _record_selection(sel, db, telegram_token, telegram_chat_id, counts: dict[str, int], label: str) -> None:
@@ -468,6 +504,9 @@ def mode_live_tennis(
                 lines = kambi.find_lines(kambi_matches, name_a, name_b, tour, near_time=match.start_time)
                 if not lines:
                     counts["skipped_no_odds"] += 1
+                    if kambi_matches:   # hämtningen fungerade - matchen är borttagen hos bolagen
+                        _review_open_suggestions(db, match.event_id, [], "matchen finns inte längre hos bolagen",
+                                                 telegram_token, telegram_chat_id, counts)
                     continue
 
                 # Dagsform (uppmätt per tur, se tennis_lines.TOUR_FORM_SD) - utan den överskattade
@@ -501,6 +540,8 @@ def mode_live_tennis(
                 _snapshot_main_lines(db, decisions, name_a)
                 counts["analyzed"] += 1
                 counts["lines_evaluated"] += len(decisions)
+                _review_open_suggestions(db, match.event_id, decisions, anomaly_block(decisions),
+                                         telegram_token, telegram_chat_id, counts, offered=_offered(lines, names))
                 _record_selection(select_bets(decisions), db, telegram_token, telegram_chat_id, counts,
                                   f"tennis {match.event_id}")
             except Exception:
@@ -793,6 +834,9 @@ def mode_live_nba(
                 log.info("live (NBA): %s hoppas över - frånvaro som inte går att kvantifiera: %s",
                          match.name, "; ".join(unquantified))
                 counts["skipped_unquantified_injury"] += 1
+                _review_open_suggestions(db, match.event_id, [],
+                                         f"rotationsspelare borta utan mätbar data: {'; '.join(unquantified)}",
+                                         telegram_token, telegram_chat_id, counts)
                 continue
             lg = lg_ortg   # ligans snitt-ORtg = snitt-DRtg (varje poäng är någons insläppta)
 
@@ -816,6 +860,9 @@ def mode_live_nba(
             lines = kambi.find_lines(kambi_matches, home["name"], away["name"], "nba", near_time=match.start_time)
             if not lines:
                 counts["skipped_no_odds"] += 1
+                if kambi_matches:   # hämtningen fungerade - matchen är borttagen hos bolagen
+                    _review_open_suggestions(db, match.event_id, [], "matchen finns inte längre hos bolagen",
+                                             telegram_token, telegram_chat_id, counts)
                 continue
 
             names = {"a": home["name"], "b": away["name"]}
@@ -860,6 +907,9 @@ def mode_live_nba(
                                       for d in selection.picks if d.market == "totals"]
                 selection.picks = [d for d in selection.picks if d.market != "totals"]
                 selection.notes.append("NBA-total endast skuggspel (ingen bevisad förmåga, se NBA_TOTALS_LIVE).")
+            blocked = anomaly_block(decisions) or (f"osäker rotationsspelare: {'; '.join(key_q)}" if key_q else None)
+            _review_open_suggestions(db, match.event_id, decisions, blocked, telegram_token, telegram_chat_id, counts,
+                                     offered=_offered(lines, names))
             _record_selection(selection, db, telegram_token, telegram_chat_id, counts, f"NBA {match.event_id}")
         except Exception:
             log.exception("live (NBA): oväntat fel vid analys av match %s (%s) - hoppar över.",

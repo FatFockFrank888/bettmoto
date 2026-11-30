@@ -166,7 +166,7 @@ def model_vs_market(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _sport_payload(db: DatabaseManager, sport: str, live_scores: list[ef.LiveScore], now: datetime) -> dict[str, Any]:
     rows = db.get_recent_analyzed_matches(sport=sport, limit=1000)
-    real = [r for r in rows if not r.get("is_shadow") and r["status"] != "EXPIRED"]
+    real = [r for r in rows if not r.get("is_shadow") and r["status"] not in ("EXPIRED", "WITHDRAWN")]
     shadow = [r for r in rows if r.get("is_shadow")]
     real.sort(key=lambda r: (_STATUS_ORDER.get(r["status"], 9), r.get("start_time") or "", r["created_at"]))
     shadow.sort(key=lambda r: (0 if r["status"] == "SHADOW" else 1, r.get("start_time") or "", r["created_at"]))

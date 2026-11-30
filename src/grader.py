@@ -235,7 +235,7 @@ def _sport_totals(db: DatabaseManager):
     def fn(sport: str) -> dict:
         from src.site_export import ledger
         rows = [r for r in db.get_recent_analyzed_matches(sport=sport, limit=1000)
-                if not r.get("is_shadow") and r["status"] != "EXPIRED"]
+                if not r.get("is_shadow") and r["status"] not in ("EXPIRED", "WITHDRAWN")]
         return ledger(rows)["total"]
     return fn
 

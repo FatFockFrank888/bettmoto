@@ -178,11 +178,14 @@ _ANALYZED_MATCHES_MIGRATIONS: tuple[tuple[str, str], ...] = (
     # Etapp 4: VARFÖR ett skuggspel inte blev ett riktigt spel - en spärr i taget kan utvärderas:
     # low_edge | questionable | totals_off | match_block. NULL = riktigt spel eller äldre skuggspel.
     ("shadow_reason", "TEXT"),
+    # Indraget förslag (status WITHDRAWN): varför den nya analysen inte längre står för det.
+    ("withdraw_reason", "TEXT"),
 )
 
 # Spelstatusar (analyzed_matches.status):
 #   SUGGESTED -> (Ta spelet) -> PENDING -> WON/LOST/VOID     riktiga spel
 #   SUGGESTED -> (matchen startade utan att spelet togs) -> EXPIRED
+#   SUGGESTED -> (ny analys står inte längre för förslaget) -> WITHDRAWN   (suggestion_review.py)
 #   SHADOW -> WON/LOST/VOID                                   skuggspel (is_shadow=1), bara lokalt
 SIDE_MARKETS: tuple[str, ...] = ("h2h", "spreads")   # "sidan" av en match - högst ETT spel per match
 TOTAL_MARKETS: tuple[str, ...] = ("totals",)
@@ -426,6 +429,16 @@ class DatabaseManager:
                  bookmaker, min_odds, p_push, json.dumps(analysis) if analysis is not None else None, utc_now_iso(),
                  match_id, market, selection),
             )
+            return cur.rowcount == 1
+
+    def withdraw_suggestion(self, match_id: str, market: str, selection: str, reason: str) -> bool:
+        """SUGGESTED -> WITHDRAWN (se src/agents/suggestion_review.py). Bara ett ännu inte taget förslag
+        påverkas - ett taget spel (PENDING) eller avgjort rörs aldrig. True om raden ändrades."""
+        with self.connect() as conn:
+            cur = conn.execute(
+                "UPDATE analyzed_matches SET status = 'WITHDRAWN', withdraw_reason = ? "
+                "WHERE match_id = ? AND market = ? AND selection = ? AND status = 'SUGGESTED'",
+                (reason, match_id, market, selection))
             return cur.rowcount == 1
 
     def get_bets_for_match(self, match_id: str) -> list[dict[str, Any]]:

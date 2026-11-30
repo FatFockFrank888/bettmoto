@@ -307,6 +307,18 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
 - Reserv: matchens stad (ESPN `comp.venue.fullName` / `event.venue.displayName`, före första
   kommat) mot turens turneringsnamn - bara EXAKT normaliserad träff, aldrig fuzzy.
 
+## 18. INDRAGNING AV FÖRSLAG (2026-11-30)
+- Ett förslag (SUGGESTED) kunde tas ända till matchstart även när nyare analyser inte längre
+  stod för det. Nu prövar varje live-körning matchens öppna förslag
+  (`src/agents/suggestion_review.py`, `main._review_open_suggestions`) och drar tillbaka
+  (status WITHDRAWN + `withdraw_reason`, Telegram-besked) vid: matchspärr (anomali på huvudlinje,
+  osäker rotationsspelare, rotationsspelare borta utan mätbar data), linjen/matchen borta hos
+  bolagen (bara när Kambi-hämtningen i sig lyckades), eller edge < 1.5 % (hysteres mot 3.2 %-golvet).
+- Dataavbrott drar aldrig tillbaka något. Tagna spel (PENDING) rörs aldrig. "Ta spelet" på ett
+  indraget förslag avvisas (`confirm_and_publish` -> WITHDRAWN, eget svar i Telegram/sajtflödet).
+  Ett indraget förslag räknas fortfarande i "ett spel per match och dimension" - inget nytt förslag
+  i samma dimension (undviker förslag/indragning om vartannat).
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.

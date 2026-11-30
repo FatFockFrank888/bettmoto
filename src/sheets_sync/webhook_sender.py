@@ -158,6 +158,8 @@ def confirm_and_publish(
     if not db.confirm_suggested_match(match_id, market, selection):
         row = db.get_match(match_id, market, selection)
         # Raden finns och är fortfarande SUGGESTED -> enda skälet är att matchen redan startat.
+        if row is not None and row["status"] == "WITHDRAWN":
+            return "WITHDRAWN"
         return "EXPIRED" if row is not None and row["status"] == "SUGGESTED" else "NOT_FOUND"
     row = db.get_match(match_id, market, selection)
     if row is None:   # kan inte hända (confirm_suggested_match lyckades precis), men gissa aldrig
