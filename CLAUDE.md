@@ -319,6 +319,20 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   Ett indraget förslag räknas fortfarande i "ett spel per match och dimension" - inget nytt förslag
   i samma dimension (undviker förslag/indragning om vartannat).
 
+## 19. SENA NBA-SKADEBESKED UR @UnderdogNBA (2026-11-30)
+- Live-kontroll: 97 av 98 NBA-fakta i nyhetsflödet var ESPN:s egen lista; RSS gav 1; Google
+  News-bryggan (@UnderdogNBA) gav 100 inlägg men 0 fakta - klassificeraren krävde "Namn: status",
+  Underdog skriver "Namn (orsak) status" (t.ex. Gordon/Murray "listed questionable Monday" medan
+  Denvers rapport ännu var "Yet to submit").
+- `src/agents/nba_news_injuries.py`: tolkar bara rader som börjar "Namn (orsak)", status ur första
+  meningen (OUT/DOUBTFUL/QUESTIONABLE; positiva/blandade besked används ALDRIG - nyheter får bara
+  SKÄRPA en status). Färskhet: veckodag = matchens ET-dag och <= 48 h; tonight/today = samma ET-dag;
+  långtid <= 7 d; annars <= 18 h före start. Spelaren måste finnas i EXAKT en av matchens två
+  ESPN-trupper (rapidfuzz >= 88 %). Resultatet läggs in i skadelistan före skadejusteringen -
+  samma regler som ESPN-skador (kvantifiering / matchen hoppas över / osäker rotationsspelare =
+  bara skuggspel och indragning av öppna förslag) + riskflagga med källa.
+- Testerna stänger alltid av bryggan (`tests/conftest.py`).
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.

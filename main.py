@@ -35,8 +35,10 @@ InjuryFact.entity_name är ALLTID ett SPELARnamn (ESPN:s entity_hint eller RotoW
 aldrig ett lagnamn. _relevant_injury_facts i mode_live_nba matchar mot home["name"]/away["name"]
 (lagnamn, t.ex. "Los Angeles Lakers") - dessa matchar nästan aldrig ett spelarnamn, så
 injury_facts-listan som skickas till evaluate_bet för NBA är i praktiken nästan alltid tom. Samma
-kod fungerar korrekt för tennis (där entity_name/namnen BÅDA är spelarnamn). Att koppla in detta på
-riktigt för NBA kräver en spelare->lag-mappning (t.ex. STAT-API:s rosters), inte byggd denna omgång.
+kod fungerar korrekt för tennis (där entity_name/namnen BÅDA är spelarnamn). LÖST 2026-11-30 på annat
+sätt: NBA-skador kommer ur ESPN + Basketball-Reference (kvantifierade, src/models/nba_injuries.py) och
+sena besked ur @UnderdogNBA (src/agents/nba_news_injuries.py, spelaren slås upp i matchens två
+ESPN-trupper). En live-kontroll visade att RSS-flödena gav 1 NBA-faktum av 98 - de används inte för NBA.
 
 FIXAT 2026-11-30 (kontrollpass hittade en tyst bugg): STAT-API:s `day`-fält är US EASTERN TIME-
 datumet, INTE UTC (verifierat live: en match med `game_time`=2026-05-12T02:30:00+00:00 UTC hade
@@ -109,7 +111,8 @@ from src.analysis.recent_form import analysis_payload, nba_recent_games, tennis_
 from src.data_fetchers import espn_fetcher as ef
 from src.data_fetchers import live_tennis_api as lta
 from src.data_fetchers import stat_api_nba as stat_nba
-from src.data_fetchers.news_aggregator import aggregate_news
+from src.data_fetchers.news_aggregator import aggregate_news, fetch_google_news_x_bridge
+from src.agents.nba_news_injuries import apply_news, parse_news
 from src.data_fetchers import kambi_odds as kambi
 from src.data_fetchers.tennis_biometrics_loader import run_update as update_tennis_db
 from src.database.db_manager import DatabaseManager
@@ -788,6 +791,13 @@ def mode_live_nba(
         log.warning("live (NBA): ESPN:s skadelista saknas - använder Basketball-Reference (%d poster).",
                     len(bbref_reports))
     injuries_by_team, bbref_only = merge_injury_sources(injury_reports, bbref_reports)
+    # Tredje källan (2026-11-30): sena besked från @UnderdogNBA - kan bara SKÄRPA en status (se
+    # src/agents/nba_news_injuries.py). Faller bryggan bort gäller ESPN + Basketball-Reference som förut.
+    try:
+        news_injuries = parse_news(fetch_google_news_x_bridge())
+    except Exception:
+        log.exception("live (NBA): Underdog-nyheterna kunde inte läsas - fortsätter utan dem.")
+        news_injuries = []
     player_games_cache: dict = {}
     # Delas mellan alla matcher/lag i denna körning: samma match (game_id) dyker annars upp i två
     # olika lags senaste-N-serier (t.ex. om de mötte varandra, eller om ett lag spelar flera
@@ -822,8 +832,25 @@ def mode_live_nba(
             if home_raw is None or away_raw is None:
                 counts["skipped_no_stats"] += 1
                 continue
+            match_injuries, news_flags = injuries_by_team, {}
+            if news_injuries:
+                rosters = {}
+                for abbr, comp in ((home_abbr, home), (away_abbr, away)):
+                    if comp.get("id"):
+                        key = ("roster", comp.get("id"))
+                        if key not in player_games_cache:
+                            player_games_cache[key] = ef.fetch_nba_roster(str(comp.get("id")))
+                        if player_games_cache[key]:
+                            rosters[abbr] = player_games_cache[key]
+                if len(rosters) == 2:   # båda trupperna krävs - annars kan en spelare inte placeras säkert
+                    match_injuries, news_flags = apply_news(injuries_by_team, news_injuries, rosters, match.start_time)
+                    n_news = sum(len(v) for v in news_flags.values())
+                    if n_news:
+                        counts["news_injuries"] = counts.get("news_injuries", 0) + n_news
+                        log.info("live (NBA): %s - %d skadebesked från @UnderdogNBA: %s", match.name, n_news,
+                                 "; ".join(f for v in news_flags.values() for f in v))
             adj = {side: _nba_team_injury_adjustment(abbr, comp.get("id"), tid, g, season_id, stat_api_key,
-                                                     stats_cache, injuries_by_team, player_games_cache,
+                                                     stats_cache, match_injuries, player_games_cache,
                                                      match.start_time, prior_var=prior_var)
                    for side, abbr, comp, tid, g in (("a", home_abbr, home, home_team_id, home_games),
                                                     ("b", away_abbr, away, away_team_id, away_games))}
@@ -882,7 +909,9 @@ def mode_live_nba(
                     "totals": {"total": KeyFactor("Förväntade poäng", result.exp_total_points, " poäng"),
                                "pace": pace_kf, "injury": injury_kf},
                 },
-                extra_risk_flags=_injury_flags(home["name"], adj["a"]) + _injury_flags(away["name"], adj["b"]),
+                extra_risk_flags=(_injury_flags(home["name"], adj["a"]) + _injury_flags(away["name"], adj["b"])
+                                  + [f"{home['name']}: {f}" for f in news_flags.get(home_abbr, [])]
+                                  + [f"{away['name']}: {f}" for f in news_flags.get(away_abbr, [])]),
                 sport_fatigue_note=("Blowout-risk flaggad - lugnare Q4 förväntas (totalen sänkt)."
                                     if result.blowout_risk else None),
                 analysis_for=_nba_analysis_fn(names, games, logos, result),
