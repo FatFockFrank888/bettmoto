@@ -1,0 +1,11 @@
+requests
+numpy
+scipy
+pandas
+pydantic>=2.0
+python-dotenv
+feedparser
+beautifulsoup4
+rapidfuzz>=3.0
+pytest
+tzdata

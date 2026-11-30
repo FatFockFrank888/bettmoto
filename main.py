@@ -1,0 +1,464 @@
+"""BettMoto CLI (FAS 5): --mode update-db | grade | live.
+
+LÖST 2026-11-30 (tidigare öppen punkt 1): ESPN:s scoreboard/event-data för KOMMANDE tennismatcher
+saknar helt ett "surface"-fält (verifierat - varken competition- eller event-nivå har det). Löst med
+TVÅ lager, i prioritetsordning (aldrig gissat):
+  1. Live Tennis API (livetennisapi.com, LIVE_TENNIS_API i .env) - GRATIS Free-nivå (100 anrop/dag,
+     30/min, inget kreditkort - verifierat live 2026-11-30), ger `surface` OCH `format` (best-of)
+     direkt per match, namnmatchad mot ESPN:s upptäckta matcher (src/data_fetchers/live_tennis_api.py).
+     Täcker i första hand huvudtursnivå ATP/WTA (och ITF/Challenger, men de används inte här - se
+     STEALTH-PROTOKOLL om likvida huvudmarknader).
+  2. Om (1) saknar nyckel eller inte har just den matchen: HÄRLED turneringens underlag ur Sackmanns
+     egen historiska data (src/utils/tournament_surface.py) - en turnerings underlag ändras i
+     praktiken aldrig år till år. `--mode update-db` bygger och sparar det i databasen
+     (tournament_surfaces); `--mode live` läser det därifrån (billigt, inget nytt nätverksanrop).
+Täckningen är ändå INTE 100% - en del lägre nivås turneringar (t.ex. vissa WTA 125) saknas i båda
+lagren eller har namn som skiljer sig för mycket för en säker fuzzy-matchning (tröskel 85% för lager
+2). Sådana matcher hoppas över (loggat) istället för att gissas.
+
+LÖST 2026-11-30 (tidigare öppen punkt om NBA): ESPN:s publika lagstatistik-endpoint saknar helt
+pace/offensive-rating/defensive-rating (verifierat). Löst med STAT-API (stat-api.com, STAT_API_KEY
+i .env) - src/data_fetchers/stat_api_nba.py, se dess moduldocstring för fullständig verifiering
+(bl.a. att leverantörens EGEN prosabeskrivning av en tabell visade sig fel - verifierades live
+istället för att lita på den). Liga-snitt (league_avg_pace/league_avg_ortg) beräknas ur ett RIKTIGT
+stickprov nyligen spelade matcher (--mode update-db), inte en hårdkodad konstant.
+
+KVARSTÅENDE, MEDVETEN FÖRENKLING i NBA-läget: spelartillgänglighet (CONFIRMED_OUT/DOUBTFUL) hanteras
+bara KVALITATIVT via injury_classifier.py:s riskflaggor (samma som för tennis) - den KVANTITATIVA
+marginal-justeringen i nba_model.py (usage_rate/on_off_net_rating_diff/avg_minutes per spelare)
+kopplas INTE in än, eftersom det kräver att matcha en skadad spelares namn mot STAT-API:s egna
+player_id (ÄNNU en namnmatchning, inte byggd denna omgång) - home_players/away_players skickas
+därför som tomma listor till predict_nba_game. Flaggat tydligt, inte tyst hoppat över.
+
+EGENTLIGEN INTE AKTIV just nu, hittat av kontrollpass 2026-11-30: injury_classifier.py:s
+InjuryFact.entity_name är ALLTID ett SPELARnamn (ESPN:s entity_hint eller RotoWire "Namn: status"),
+aldrig ett lagnamn. _relevant_injury_facts i mode_live_nba matchar mot home["name"]/away["name"]
+(lagnamn, t.ex. "Los Angeles Lakers") - dessa matchar nästan aldrig ett spelarnamn, så
+injury_facts-listan som skickas till evaluate_bet för NBA är i praktiken nästan alltid tom. Samma
+kod fungerar korrekt för tennis (där entity_name/namnen BÅDA är spelarnamn). Att koppla in detta på
+riktigt för NBA kräver en spelare->lag-mappning (t.ex. STAT-API:s rosters), inte byggd denna omgång.
+
+FIXAT 2026-11-30 (kontrollpass hittade en tyst bugg): STAT-API:s `day`-fält är US EASTERN TIME-
+datumet, INTE UTC (verifierat live: en match med `game_time`=2026-05-12T02:30:00+00:00 UTC hade
+`day`=20260511, dvs ET-datumet - en dag tidigare). `game_day` för back-to-back-jämförelsen
+(_played_day_before) konverteras därför till ET via `_nba_game_day` innan jämförelse - annars hade
+nästan alla kvällsmatcher (som startar efter ~19:00 ET, vilket är de allra flesta NBA-matcher)
+jämförts mot fel datum och back-to-back-flaggan hade varit felaktig/tyst fel för dem.
+
+Slumpmässig fördröjning mellan nätverksanrop (CLAUDE.md FAS 5): god praxis mot att överbelasta
+ESPN:s/RotoWire:s/CBS:s gratis, publika endpoints - inte ett försök att dölja något otillåtet
+(The Odds API anropas via sitt officiella, avsedda REST-API).
+
+FAS 6 (Google Sheets-bokföring, 2026-11-30): TVÅ separata Google Sheets (en tennis, en NBA) tar
+emot NEW_BET/GRADE via EN delad Apps Script-webhook (src/sheets_sync/apps_script/Code.gs), som
+routar internt till rätt ark via payloadens "sport"-fält (SpreadsheetApp.openById). `GOOGLE_SHEETS_
+WEBHOOK_URL` pekar alltså på samma webhook för båda sporterna och för GRADE - inte på två olika
+URL:er. En delad hemlighet (`WEBHOOK_SHARED_SECRET`) skickas i JSON-kroppen (inte som header - Apps
+Scripts doPost(e) exponerar inga request-headers, verifierat) och kontrolleras av Apps Script-sidan
+innan något skrivs. webhook_sender.py gör 2 POST-försök (samma mönster som GET-hjälparna) innan den
+ger upp. Se src/sheets_sync/apps_script/SETUP.md för deploy-steg (ett engångsmoment användaren
+måste göra själv - Apps Scripts behörighetsgodkännande är inte något Claude ska klicka igenom).
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import random
+import time
+from datetime import datetime, timezone
+from typing import Callable, Optional
+from zoneinfo import ZoneInfo
+
+from dotenv import load_dotenv
+
+from src.agents.decision_engine import KeyFactor, evaluate_bet
+from src.agents.injury_classifier import classify_news_items
+from src.data_fetchers import espn_fetcher as ef
+from src.data_fetchers import live_tennis_api as lta
+from src.data_fetchers import stat_api_nba as stat_nba
+from src.data_fetchers.news_aggregator import aggregate_news
+from src.data_fetchers.odds_fetcher import devig_event_market, fetch_active_sport_keys, fetch_odds_for_sport
+from src.data_fetchers.tennis_biometrics_loader import run_update as update_tennis_db
+from src.database.db_manager import DatabaseManager
+from src.grader import grade_pending_bets
+from src.models.nba_model import NbaTeamInputs, predict_nba_game
+from src.models.tennis_model import TennisPlayerInputs, predict_tennis_match
+from src.sheets_sync.webhook_sender import send_approved_bet
+from src.utils.entity_resolver import normalize_name, resolve_nba_team, resolve_tennis_player
+from src.utils.tournament_surface import resolve_tournament_surface, update_tournament_surfaces
+
+log = logging.getLogger(__name__)
+
+SurfaceResolver = Callable[[str], Optional[str]]  # (turneringsnamn) -> "hard"/"clay"/"grass" eller None
+
+
+def _no_surface_source(_tournament_name: str) -> Optional[str]:
+    """Fallback om ens den Sackmann-härledda databasen saknar en träff."""
+    return None
+
+
+def db_surface_resolver(db: DatabaseManager) -> SurfaceResolver:
+    """Bygger en SurfaceResolver (lager 2, se moduldocstring) ur den redan uppdaterade
+    tournament_surfaces-tabellen - billigt, inget nätverksanrop. Läser indexet EN gång."""
+    index = db.get_tournament_surface_index()
+    if not index:
+        return _no_surface_source
+    return lambda tournament_name: resolve_tournament_surface(tournament_name, index)
+
+
+# De EXAKT fyra Grand Slam-turneringarna - stabil, verifierbar domänkunskap (inte en gissning):
+# ENDA fallet där herrsingel spelas bäst av 5 set i dagens ATP/WTA-tour. WTA är ALLTID bäst av 3,
+# även i dessa turneringar. Namnen matchas mot ESPN-eventets tournament-namn (t.ex. "Wimbledon",
+# "US Open"), case-okänsligt, som delsträng.
+GRAND_SLAM_NAMES: tuple[str, ...] = ("australian open", "roland garros", "french open", "wimbledon", "us open")
+
+
+def best_of_for_match(tour: str, tournament_name: str) -> int:
+    """3 för WTA alltid. För ATP: 5 om turneringen är en av de fyra Grand Slams (herrsingel spelas
+    bäst av 5 där), annars 3. Det hårdkodade `best_of=3` för alla matcher var en verklig bugg
+    (hittad av ett kontrollpass 2026-11-30) - fel för just Grand Slam-herrsingel."""
+    if tour == "atp" and any(slam in tournament_name.lower() for slam in GRAND_SLAM_NAMES):
+        return 5
+    return 3
+
+
+def random_delay(low: float = 2.0, high: float = 6.0) -> None:
+    time.sleep(random.uniform(low, high))
+
+
+def mode_update_db(db: DatabaseManager, stat_api_key: Optional[str] = None) -> None:
+    for tour in ("atp", "wta"):
+        n = update_tennis_db(db, tours=(tour,))
+        log.info("update-db: %s klart, %d spelare uppdaterade.", tour.upper(), n)
+        random_delay()
+        n_surfaces = update_tournament_surfaces(db, tour)
+        log.info("update-db: %s turneringsunderlag uppdaterade (%s).", n_surfaces, tour.upper())
+        random_delay()
+    if stat_api_key:
+        try:
+            saved = stat_nba.update_nba_league_averages(db, stat_api_key)
+            log.info("update-db: NBA-ligasnitt %s.", "sparat" if saved else "EJ sparat (inget stickprov hittades)")
+        except Exception:
+            # Tennis-delen ovan är redan sparad - ett oväntat fel i NBA-delen (t.ex. ett trasigt
+            # STAT-API-svar) ska inte kasta bort det eller stoppa resten av update-db.
+            log.exception("update-db: oväntat fel vid uppdatering av NBA-ligasnitt - hoppar över.")
+        random_delay()
+    else:
+        log.warning("update-db: STAT_API_KEY saknas - NBA-ligasnitt uppdaterades inte.")
+
+
+def mode_grade(db: DatabaseManager, webhook_url: Optional[str], webhook_secret: Optional[str] = None) -> None:
+    counts = grade_pending_bets(db, webhook_url=webhook_url, webhook_secret=webhook_secret)
+    log.info("grade: klart - %s", counts)
+
+
+def _player_inputs_from_db_row(row: dict) -> TennisPlayerInputs:
+    return TennisPlayerInputs(
+        spw_pct=row.get("spw_pct"), rpw_pct=row.get("rpw_pct"), overall_win_pct=row.get("overall_win_pct"),
+        win_vs_lefty_pct=row.get("win_vs_lefty_pct"), win_vs_tall_pct=row.get("win_vs_tall_pct"),
+        win_vs_short_pct=row.get("win_vs_short_pct"), hand=row.get("hand", "U"), height_cm=row.get("height_cm"),
+        elo_hard=row.get("elo_hard"), elo_clay=row.get("elo_clay"), elo_grass=row.get("elo_grass"),
+        minutes_played_7d=row.get("minutes_played_7d"),
+        last_match_date=datetime.fromisoformat(row["last_match_date"]) if row.get("last_match_date") else None,
+        last_match_sets_played=row.get("last_match_sets_played"), last_match_total_games=row.get("last_match_total_games"),
+    )
+
+
+def _find_odds_event(events: list[dict], name_a: str, name_b: str) -> Optional[dict]:
+    """The Odds API och ESPN delar INGET gemensamt id-system - matchning måste ske på namn.
+    Kräver att BÅDA spelarnas namn (normaliserade, oavsett ordning) finns bland eventets
+    home_team/away_team - annars räknas det inte som samma match (gissar aldrig vid osäkerhet)."""
+    na, nb = normalize_name(name_a), normalize_name(name_b)
+    for event in events:
+        home, away = normalize_name(event.get("home_team", "")), normalize_name(event.get("away_team", ""))
+        if {na, nb} == {home, away}:
+            return event
+    return None
+
+
+def _relevant_injury_facts(facts: list, *names: str) -> list:
+    targets = {normalize_name(n) for n in names}
+    return [f for f in facts if normalize_name(f.entity_name) in targets]
+
+
+def mode_live_tennis(
+    db: DatabaseManager, bankroll_sek: float, odds_api_key: Optional[str], webhook_url: Optional[str],
+    surface_resolver: Optional[SurfaceResolver] = None, live_tennis_api_key: Optional[str] = None,
+    now: Optional[datetime] = None, webhook_secret: Optional[str] = None,
+) -> dict[str, int]:
+    """Live-analys för tennis. Returnerar räknare (analyzed/skipped_*) för rapportering/tester.
+
+    Underlag/best-of avgörs i prioritetsordning per match (se moduldocstring, aldrig gissat):
+    1. Live Tennis API (om live_tennis_api_key angiven), namnmatchad.
+    2. `surface_resolver`/`best_of_for_match` (default: den Sackmann-härledda databasen via
+       db_surface_resolver, respektive Grand Slam-listan) om (1) saknas eller inte har matchen.
+    """
+    now = now or datetime.now(timezone.utc)
+    surface_resolver = surface_resolver or db_surface_resolver(db)
+    counts = {"analyzed": 0, "skipped_unresolved_player": 0, "skipped_unknown_surface": 0,
+             "skipped_no_odds": 0, "sent": 0}
+    sport_keys = fetch_active_sport_keys(odds_api_key) if odds_api_key else []
+    injury_facts = classify_news_items(aggregate_news())
+
+    for tour in ("atp", "wta"):
+        name_index = db.get_name_index(tour.upper())
+        players_by_id = {p["player_id"]: p for p in db.get_tennis_players(tour.upper())}
+        try:
+            upcoming = ef.fetch_upcoming_matches(tour, now, window_hours=36)
+        except Exception:
+            log.exception("Oväntat fel vid hämtning av kommande %s-matcher - hoppar över turen.", tour.upper())
+            continue
+        random_delay()
+
+        odds_events: list[dict] = []
+        try:
+            for sport_key in (k for k in sport_keys if k.startswith(f"tennis_{tour}_")):
+                odds_events.extend(fetch_odds_for_sport(sport_key, odds_api_key, db))
+        except Exception:
+            log.exception("Oväntat fel vid hämtning av odds för %s - fortsätter utan odds för turen.", tour.upper())
+            odds_events = []
+
+        live_tennis_matches: list = []
+        if live_tennis_api_key:
+            try:
+                live_tennis_matches = lta.fetch_matches(tour, live_tennis_api_key, status="upcoming")
+            except Exception:
+                log.exception("Oväntat fel vid hämtning av Live Tennis API för %s - fortsätter utan.", tour.upper())
+                live_tennis_matches = []
+            random_delay()
+
+        for match in upcoming:
+            try:
+                if len(match.competitors) != 2:
+                    continue
+                resolved = [resolve_tennis_player(c["name"], name_index) for c in match.competitors]
+                if any(r is None for r in resolved):
+                    counts["skipped_unresolved_player"] += 1
+                    continue
+                (pid_a, _), (pid_b, _) = resolved
+                name_a, name_b = players_by_id[pid_a]["full_name"], players_by_id[pid_b]["full_name"]
+
+                lt_match = (lta.find_match_by_names(live_tennis_matches, name_a, name_b, near_time=match.start_time)
+                           if live_tennis_matches else None)
+                surface = (lt_match.surface if lt_match else None) or surface_resolver(match.name)
+                if surface not in ("hard", "clay", "grass"):
+                    counts["skipped_unknown_surface"] += 1
+                    continue
+                best_of = (lt_match.best_of if lt_match else None) or best_of_for_match(tour, match.name)
+
+                player_a = _player_inputs_from_db_row(players_by_id[pid_a])
+                player_b = _player_inputs_from_db_row(players_by_id[pid_b])
+                result = predict_tennis_match(player_a, player_b, tour.upper(), surface, best_of, match.start_time)
+                if result.status != "OK":
+                    counts["skipped_unresolved_player"] += 1
+                    continue
+
+                odds_event = _find_odds_event(odds_events, name_a, name_b)
+                if odds_event is None:
+                    counts["skipped_no_odds"] += 1
+                    continue
+                best_line = next(
+                    (ln for ln in devig_event_market(odds_event, "h2h") if normalize_name(ln.outcome_name) == normalize_name(name_a)),
+                    None,
+                )
+                if best_line is None:
+                    counts["skipped_no_odds"] += 1
+                    continue
+
+                elo_field = f"elo_{surface}"
+                decision = evaluate_bet(
+                    match_id=match.event_id, sport="tennis", match_name=match.name, market="h2h",
+                    selection=name_a, best_price=best_line.best_price, no_vig_prob=best_line.true_prob,
+                    model_prob=result.model_prob_a, bankroll_sek=bankroll_sek,
+                    key_diagnostics={"elo": KeyFactor(
+                        "Elo-skillnad", (getattr(player_a, elo_field) or 0) - (getattr(player_b, elo_field) or 0)
+                    )},
+                    injury_facts=_relevant_injury_facts(injury_facts, name_a, name_b),
+                )
+                counts["analyzed"] += 1
+                if decision.stealth_status == "PASS" and webhook_url:
+                    status = send_approved_bet(decision, webhook_url, db, secret=webhook_secret)
+                    if status == "SENT":
+                        counts["sent"] += 1
+            except Exception:
+                # En enskild matchs oväntade fel (t.ex. ett ofullständigt API-svar) ska aldrig
+                # stoppa resten av körningen - logga och fortsätt med nästa match.
+                log.exception("Oväntat fel vid analys av match %s (%s) - hoppar över.",
+                             match.event_id, match.name)
+                counts["errors"] = counts.get("errors", 0) + 1
+    return counts
+
+
+_NBA_DAY_ZONE = ZoneInfo("America/New_York")
+
+
+def _nba_game_day(start_time: datetime) -> int:
+    """STAT-API:s `day`-fält är US EASTERN TIME-datumet, inte UTC (verifierat live 2026-11-30 - se
+    main.py:s moduldocstring). `start_time` är tz-medveten UTC (från espn_fetcher) - konverteras
+    till ET innan den jämförs mot `GameRef.day`, annars jämförs fel datum för nästan alla
+    kvällsmatcher."""
+    return int(start_time.astimezone(_NBA_DAY_ZONE).strftime("%Y%m%d"))
+
+
+def _played_day_before(games: list, game_day: int) -> bool:
+    """True om laget spelade en avslutad ("Final") match dagen FÖRE game_day (ET-datum, se
+    _nba_game_day) - back-to-back."""
+    from datetime import timedelta
+
+    try:
+        d = datetime.strptime(str(game_day), "%Y%m%d")
+    except ValueError:
+        return False
+    prev_day = int((d - timedelta(days=1)).strftime("%Y%m%d"))
+    return any(g.day == prev_day and g.status == "Final" for g in games)
+
+
+def mode_live_nba(
+    db: DatabaseManager, bankroll_sek: float, odds_api_key: Optional[str], webhook_url: Optional[str],
+    stat_api_key: Optional[str], now: Optional[datetime] = None, webhook_secret: Optional[str] = None,
+) -> dict[str, int]:
+    """Live-analys för NBA. Se main.py:s moduldocstring för den kvarstående, medvetna förenklingen
+    (ingen kvantitativ spelartillgänglighets-justering än - bara kvalitativa riskflaggor)."""
+    now = now or datetime.now(timezone.utc)
+    counts = {"analyzed": 0, "skipped_unresolved_team": 0, "skipped_no_stats": 0,
+             "skipped_no_odds": 0, "sent": 0}
+    if not stat_api_key:
+        log.warning("live (NBA): STAT_API_KEY saknas - NBA-analys hoppas över helt.")
+        return counts
+
+    season_id = stat_nba.current_nba_season_id(now)
+    league_avg = db.get_nba_league_averages(season_id)
+    if league_avg is None:
+        log.warning("live (NBA): inget ligasnitt sparat för säsong %d (kör --mode update-db först) "
+                   "- hoppar över.", season_id)
+        return counts
+
+    try:
+        upcoming = ef.fetch_upcoming_matches("nba", now, window_hours=36)
+    except Exception:
+        log.exception("live (NBA): fel vid hämtning av kommande matcher - avbryter.")
+        return counts
+    random_delay()
+
+    sport_keys = fetch_active_sport_keys(odds_api_key) if odds_api_key else []
+    odds_events: list[dict] = []
+    if "basketball_nba" in sport_keys:
+        try:
+            odds_events = fetch_odds_for_sport("basketball_nba", odds_api_key, db)
+        except Exception:
+            log.exception("live (NBA): fel vid hämtning av odds - fortsätter utan odds.")
+
+    injury_facts = classify_news_items(aggregate_news())
+    # Delas mellan alla matcher/lag i denna körning: samma match (game_id) dyker annars upp i två
+    # olika lags senaste-N-serier (t.ex. om de mötte varandra, eller om ett lag spelar flera
+    # matcher i samma slate) och skulle annars hämtas från STAT-API på nytt varje gång.
+    stats_cache: dict = {}
+
+    for match in upcoming:
+        try:
+            if len(match.competitors) != 2:
+                continue
+            home = next((c for c in match.competitors if c.get("home_away") == "home"), None)
+            away = next((c for c in match.competitors if c.get("home_away") == "away"), None)
+            if home is None or away is None:
+                continue
+            home_abbr, away_abbr = resolve_nba_team(home["name"]), resolve_nba_team(away["name"])
+            home_team_id = stat_nba.TEAM_IDS.get(home_abbr) if home_abbr else None
+            away_team_id = stat_nba.TEAM_IDS.get(away_abbr) if away_abbr else None
+            if home_team_id is None or away_team_id is None:
+                counts["skipped_unresolved_team"] += 1
+                continue
+
+            game_day = _nba_game_day(match.start_time)
+            home_games = stat_nba.fetch_team_games(home_team_id, season_id, stat_api_key)
+            away_games = stat_nba.fetch_team_games(away_team_id, season_id, stat_api_key)
+            home_raw = stat_nba.build_team_inputs(home_abbr, season_id, stat_api_key,
+                                                  is_back_to_back=_played_day_before(home_games, game_day),
+                                                  games=home_games, stats_cache=stats_cache)
+            away_raw = stat_nba.build_team_inputs(away_abbr, season_id, stat_api_key,
+                                                  is_back_to_back=_played_day_before(away_games, game_day),
+                                                  games=away_games, stats_cache=stats_cache)
+            if home_raw is None or away_raw is None:
+                counts["skipped_no_stats"] += 1
+                continue
+            home_team = NbaTeamInputs(pace_last10=home_raw["pace_last10"], pace_season=home_raw["pace_season"],
+                                      ortg=home_raw["ortg"], drtg=home_raw["drtg"],
+                                      is_back_to_back=home_raw["is_back_to_back"])
+            away_team = NbaTeamInputs(pace_last10=away_raw["pace_last10"], pace_season=away_raw["pace_season"],
+                                      ortg=away_raw["ortg"], drtg=away_raw["drtg"],
+                                      is_back_to_back=away_raw["is_back_to_back"])
+
+            result = predict_nba_game(home_team, away_team, [], [], match.venue_city or "",
+                                      league_avg["avg_pace"], league_avg["avg_ortg"])
+
+            odds_event = _find_odds_event(odds_events, home["name"], away["name"])
+            if odds_event is None:
+                counts["skipped_no_odds"] += 1
+                continue
+            best_line = next(
+                (ln for ln in devig_event_market(odds_event, "h2h") if normalize_name(ln.outcome_name) == normalize_name(home["name"])),
+                None,
+            )
+            if best_line is None:
+                counts["skipped_no_odds"] += 1
+                continue
+
+            decision = evaluate_bet(
+                match_id=match.event_id, sport="nba", match_name=match.name, market="h2h",
+                selection=home["name"], best_price=best_line.best_price, no_vig_prob=best_line.true_prob,
+                model_prob=result.h2h_win_prob_home, bankroll_sek=bankroll_sek,
+                key_diagnostics={
+                    "margin": KeyFactor("Förväntad marginal (hemma)", result.margin, " poäng"),
+                    "pace": KeyFactor("Förväntad pace", (home_team.pace_last10 + away_team.pace_last10) / 2),
+                },
+                injury_facts=_relevant_injury_facts(injury_facts, home["name"], away["name"]),
+                sport_fatigue_note=("Blowout-risk flaggad - lugnare Q4 förväntas (totalen sänkt)."
+                                    if result.blowout_risk else None),
+            )
+            counts["analyzed"] += 1
+            if decision.stealth_status == "PASS" and webhook_url:
+                status = send_approved_bet(decision, webhook_url, db, secret=webhook_secret)
+                if status == "SENT":
+                    counts["sent"] += 1
+        except Exception:
+            log.exception("live (NBA): oväntat fel vid analys av match %s (%s) - hoppar över.",
+                         match.event_id, match.name)
+            counts["errors"] = counts.get("errors", 0) + 1
+    return counts
+
+
+def main() -> None:
+    load_dotenv()
+    parser = argparse.ArgumentParser(description="BettMoto - kvantitativ sportbettingmotor")
+    parser.add_argument("--mode", choices=["live", "grade", "update-db"], required=True)
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+    db = DatabaseManager()
+    bankroll_sek = float(os.environ.get("BANKROLL_SEK", "10000"))
+    webhook_url = os.environ.get("GOOGLE_SHEETS_WEBHOOK_URL") or None
+    webhook_secret = os.environ.get("WEBHOOK_SHARED_SECRET") or None
+    odds_api_key = os.environ.get("THE_ODDS_API_KEY")
+    live_tennis_api_key = os.environ.get("LIVE_TENNIS_API") or None
+    stat_api_key = os.environ.get("STAT_API_KEY") or None
+
+    if webhook_url and not webhook_secret:
+        log.warning("GOOGLE_SHEETS_WEBHOOK_URL är satt men WEBHOOK_SHARED_SECRET saknas - Apps "
+                   "Script-sidan (FAS 6) avvisar då alla webhook-anrop (401/forbidden).")
+
+    if args.mode == "update-db":
+        mode_update_db(db, stat_api_key=stat_api_key)
+    elif args.mode == "grade":
+        mode_grade(db, webhook_url, webhook_secret=webhook_secret)
+    elif args.mode == "live":
+        tennis_counts = mode_live_tennis(db, bankroll_sek, odds_api_key, webhook_url,
+                                         live_tennis_api_key=live_tennis_api_key, webhook_secret=webhook_secret)
+        log.info("live (tennis): %s", tennis_counts)
+        nba_counts = mode_live_nba(db, bankroll_sek, odds_api_key, webhook_url, stat_api_key=stat_api_key,
+                                   webhook_secret=webhook_secret)
+        log.info("live (NBA): %s", nba_counts)
+
+
+if __name__ == "__main__":
+    main()

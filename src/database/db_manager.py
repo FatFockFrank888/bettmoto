@@ -1,0 +1,270 @@
+"""SQLite-lager (data/betting_engine.db): spelardata, odds-cache och analyserade matcher.
+
+All tid lagras som UTC ISO-8601. Sannolikheter/procent för tennisspelare lagras som andelar 0-1.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Iterator, Mapping, Optional, Sequence
+
+DEFAULT_DB_PATH: Path = Path(__file__).resolve().parents[2] / "data" / "betting_engine.db"
+
+SCHEMA: str = """
+CREATE TABLE IF NOT EXISTS tennis_players (
+    player_id TEXT PRIMARY KEY,           -- 'ATP_104925' / 'WTA_201234' (tour-prefix undviker id-kollisioner)
+    tour TEXT NOT NULL CHECK (tour IN ('ATP','WTA')),
+    full_name TEXT NOT NULL,
+    normalized_name TEXT NOT NULL,
+    hand TEXT NOT NULL DEFAULT 'U' CHECK (hand IN ('R','L','U')),
+    height_cm REAL,
+    elo_overall REAL,
+    elo_hard REAL,
+    elo_clay REAL,
+    elo_grass REAL,
+    spw_pct REAL,                         -- andel 0-1, NULL om för litet urval
+    rpw_pct REAL,
+    overall_win_pct REAL,
+    win_vs_lefty_pct REAL,
+    win_vs_tall_pct REAL,                 -- mot motståndare >= 193 cm
+    win_vs_short_pct REAL,                -- mot motståndare <= 180 cm
+    minutes_played_7d REAL,               -- NULL när källdata saknar speltid (aldrig gissat)
+    matches_played_7d INTEGER,            -- antal matcher senaste 7 dagarna enligt ESPN
+    last_match_date TEXT,                 -- datum för senast kända avslutade ESPN-match (UTC ISO), NULL om ingen i fönstret
+    last_match_sets_played INTEGER,       -- antal set i den matchen (proxy för matchlängd, ej gissade minuter)
+    last_match_total_games INTEGER,       -- summa games bägge spelare i den matchen (grövre proxy, NULL om ofullständig data)
+    espn_id TEXT,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tennis_players_norm ON tennis_players (tour, normalized_name);
+
+CREATE TABLE IF NOT EXISTS odds_cache (
+    cache_key TEXT PRIMARY KEY,
+    json_payload TEXT NOT NULL,
+    fetched_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS analyzed_matches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_id TEXT NOT NULL,
+    sport TEXT NOT NULL,
+    match_name TEXT NOT NULL,
+    market TEXT NOT NULL,
+    selection TEXT NOT NULL,
+    odds REAL NOT NULL,
+    no_vig_prob REAL NOT NULL,
+    model_prob REAL NOT NULL,
+    edge_pct REAL NOT NULL,
+    stake_sek REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    profit_sek REAL,
+    created_at TEXT NOT NULL,
+    UNIQUE (match_id, market, selection)
+);
+
+CREATE TABLE IF NOT EXISTS tournament_surfaces (
+    normalized_name TEXT PRIMARY KEY,     -- se src/data_fetchers/tournament_surface.py
+    surface TEXT NOT NULL CHECK (surface IN ('hard','clay','grass')),
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS nba_league_averages (
+    season_id INTEGER PRIMARY KEY,        -- NBA-säsongens startår, se src/data_fetchers/stat_api_nba.py
+    avg_pace REAL NOT NULL,
+    avg_ortg REAL NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"""
+
+PLAYER_COLUMNS: tuple[str, ...] = (
+    "player_id", "tour", "full_name", "normalized_name", "hand", "height_cm",
+    "elo_overall", "elo_hard", "elo_clay", "elo_grass", "spw_pct", "rpw_pct",
+    "overall_win_pct", "win_vs_lefty_pct", "win_vs_tall_pct", "win_vs_short_pct",
+    "minutes_played_7d", "matches_played_7d",
+    "last_match_date", "last_match_sets_played", "last_match_total_games", "espn_id",
+)
+
+# Kolumner tillagda i tennis_players efter den ursprungliga SCHEMA-strängen. CREATE TABLE IF NOT EXISTS
+# skapar dem redan korrekt i en helt ny databasfil, men en databas som skapades FÖRE detta tillägg
+# saknar dem fortfarande - utan denna migrering ger upsert_tennis_players ett sqlite3.OperationalError
+# ("has no column named ...") första gången den körs mot en sådan äldre fil (t.ex. den som GitHub
+# Actions cachar mellan körningar, se Fas 7).
+_TENNIS_PLAYERS_MIGRATIONS: tuple[tuple[str, str], ...] = (
+    ("last_match_date", "TEXT"),
+    ("last_match_sets_played", "INTEGER"),
+    ("last_match_total_games", "INTEGER"),
+)
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class DatabaseManager:
+    def __init__(self, db_path: Optional[str | Path] = None) -> None:
+        self.db_path: Path = Path(db_path) if db_path is not None else DEFAULT_DB_PATH
+        if str(self.db_path) != ":memory:":
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.init_schema()
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(str(self.db_path))
+        conn.row_factory = sqlite3.Row
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def init_schema(self) -> None:
+        with self.connect() as conn:
+            conn.executescript(SCHEMA)
+            existing = {row[1] for row in conn.execute("PRAGMA table_info(tennis_players)")}
+            for col, sql_type in _TENNIS_PLAYERS_MIGRATIONS:
+                if col not in existing:
+                    conn.execute(f"ALTER TABLE tennis_players ADD COLUMN {col} {sql_type}")
+
+    # ---------------------------------------------------------------- tennis
+    def upsert_tennis_players(self, rows: Sequence[Mapping[str, Any]]) -> int:
+        """Skriv/uppdatera spelare. Saknade nycklar blir NULL (aldrig gissade värden)."""
+        now = utc_now_iso()
+        cols = PLAYER_COLUMNS + ("updated_at",)
+        placeholders = ", ".join("?" for _ in cols)
+        updates = ", ".join(f"{c}=excluded.{c}" for c in cols if c != "player_id")
+        sql = (
+            f"INSERT INTO tennis_players ({', '.join(cols)}) VALUES ({placeholders}) "
+            f"ON CONFLICT(player_id) DO UPDATE SET {updates}"
+        )
+        payload = []
+        for row in rows:
+            values = [row.get(c) for c in PLAYER_COLUMNS]
+            if values[PLAYER_COLUMNS.index("hand")] is None:
+                values[PLAYER_COLUMNS.index("hand")] = "U"
+            payload.append((*values, now))
+        with self.connect() as conn:
+            conn.executemany(sql, payload)
+        return len(payload)
+
+    def get_tennis_players(self, tour: Optional[str] = None) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            if tour:
+                cur = conn.execute("SELECT * FROM tennis_players WHERE tour = ?", (tour.upper(),))
+            else:
+                cur = conn.execute("SELECT * FROM tennis_players")
+            return [dict(r) for r in cur.fetchall()]
+
+    def get_name_index(self, tour: str) -> dict[str, str]:
+        """{normalized_name: player_id} för entity_resolver."""
+        with self.connect() as conn:
+            cur = conn.execute(
+                "SELECT normalized_name, player_id FROM tennis_players WHERE tour = ?", (tour.upper(),)
+            )
+            return {r["normalized_name"]: r["player_id"] for r in cur.fetchall()}
+
+    # ------------------------------------------------------- turneringsunderlag
+    def upsert_tournament_surfaces(self, mapping: Mapping[str, str]) -> int:
+        """mapping: {normaliserat_turneringsnamn: 'hard'/'clay'/'grass'} (se tournament_surface.py)."""
+        now = utc_now_iso()
+        with self.connect() as conn:
+            conn.executemany(
+                "INSERT INTO tournament_surfaces (normalized_name, surface, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(normalized_name) DO UPDATE SET surface=excluded.surface, updated_at=excluded.updated_at",
+                [(name, surface, now) for name, surface in mapping.items()],
+            )
+        return len(mapping)
+
+    def get_tournament_surface_index(self) -> dict[str, str]:
+        """{normaliserat_turneringsnamn: 'hard'/'clay'/'grass'} - hela tabellen."""
+        with self.connect() as conn:
+            cur = conn.execute("SELECT normalized_name, surface FROM tournament_surfaces")
+            return {r["normalized_name"]: r["surface"] for r in cur.fetchall()}
+
+    # --------------------------------------------------------- NBA-ligasnitt
+    def upsert_nba_league_averages(self, season_id: int, avg_pace: float, avg_ortg: float) -> None:
+        """Se src/data_fetchers/stat_api_nba.py - beräknat ur ett riktigt stickprov, inte gissat."""
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO nba_league_averages (season_id, avg_pace, avg_ortg, updated_at) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(season_id) DO UPDATE SET "
+                "avg_pace=excluded.avg_pace, avg_ortg=excluded.avg_ortg, updated_at=excluded.updated_at",
+                (season_id, avg_pace, avg_ortg, utc_now_iso()),
+            )
+
+    def get_nba_league_averages(self, season_id: int) -> Optional[dict[str, float]]:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT avg_pace, avg_ortg FROM nba_league_averages WHERE season_id = ?", (season_id,)
+            ).fetchone()
+        return {"avg_pace": row["avg_pace"], "avg_ortg": row["avg_ortg"]} if row else None
+
+    # ------------------------------------------------------------- odds cache
+    def get_cached_odds(self, cache_key: str, ttl_minutes: int = 60) -> Optional[Any]:
+        """Returnera cachad payload om den är yngre än ttl_minutes, annars None."""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT json_payload, fetched_at FROM odds_cache WHERE cache_key = ?", (cache_key,)
+            ).fetchone()
+        if row is None:
+            return None
+        fetched = datetime.fromisoformat(row["fetched_at"])
+        if datetime.now(timezone.utc) - fetched > timedelta(minutes=ttl_minutes):
+            return None
+        return json.loads(row["json_payload"])
+
+    def set_cached_odds(self, cache_key: str, payload: Any) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO odds_cache (cache_key, json_payload, fetched_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(cache_key) DO UPDATE SET json_payload=excluded.json_payload, fetched_at=excluded.fetched_at",
+                (cache_key, json.dumps(payload), utc_now_iso()),
+            )
+
+    # ------------------------------------------------------ analyzed_matches
+    def insert_analyzed_match(
+        self,
+        *,
+        match_id: str,
+        sport: str,
+        match_name: str,
+        market: str,
+        selection: str,
+        odds: float,
+        no_vig_prob: float,
+        model_prob: float,
+        edge_pct: float,
+        stake_sek: float,
+        status: str = "PENDING",
+    ) -> bool:
+        """Returnerar True om raden skapades, False om (match_id, market, selection) redan fanns."""
+        with self.connect() as conn:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO analyzed_matches (match_id, sport, match_name, market, selection, odds, "
+                "no_vig_prob, model_prob, edge_pct, stake_sek, status, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (match_id, sport, match_name, market, selection, odds, no_vig_prob, model_prob,
+                 edge_pct, stake_sek, status, utc_now_iso()),
+            )
+            return cur.rowcount == 1
+
+    def update_match_result(
+        self, match_id: str, market: str, selection: str, status: str, profit_sek: Optional[float]
+    ) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute(
+                "UPDATE analyzed_matches SET status = ?, profit_sek = ? "
+                "WHERE match_id = ? AND market = ? AND selection = ?",
+                (status, profit_sek, match_id, market, selection),
+            )
+            return cur.rowcount == 1
+
+    def get_matches_by_status(self, status: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            cur = conn.execute("SELECT * FROM analyzed_matches WHERE status = ? ORDER BY created_at", (status,))
+            return [dict(r) for r in cur.fetchall()]

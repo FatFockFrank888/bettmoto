@@ -1,0 +1,316 @@
+"""ESPN-datahämtning (FAS 4): kommande matcher i ett rullande 36-timmarsfönster, NBA-trupper,
+NBA:s skaderapport, en NBA-spelares senaste matchers speltid, samt "senaste matcher" för tennis.
+
+Rena hämtningsfunktioner (injicerad fetch-funktion, samma mönster som Fas 2:s tennis_biometrics_loader)
+mot ESPN:s publika API. Alla endpoints nedan är EMPIRISKT VERIFIERADE mot riktig data 2026-11-29/30
+(se kommentarer vid varje URL) - inga gissade fältnamn. ESPN har INGEN gamelog-endpoint för tennis
+(testat: 404 på samma mönster som NBA:s), så tennisdelen återanvänder Fas 2:s verifierade
+scoreboard-skanning (fetch_espn_results) istället för att duplicera eller gissa en ny endpoint.
+
+Normalisering av råa ESPN-statusar (t.ex. "Out", "Day-To-Day") till projektets kanoniska enum
+(CONFIRMED_OUT/DOUBTFUL/...) görs INTE här - det är src/agents/haiku_cleaner.py:s jobb (FAS 4 punkt 4).
+Den här modulen levererar bara råa, verifierade fakta.
+"""
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Literal, Optional
+
+from src.data_fetchers.tennis_biometrics_loader import fetch_espn_results
+from src.utils.net_utils import FetchJson, http_get_json
+
+log = logging.getLogger(__name__)
+
+Sport = Literal["nba", "atp", "wta"]
+Tour = Literal["atp", "wta"]
+
+# Verifierad 2026-11-29 mot riktiga svar (se Fas 4-rapporten för fullständiga exempel).
+NBA_SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates={ymd}"
+TENNIS_SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/tennis/{tour}/scoreboard?dates={ymd}"
+NBA_TEAMS_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams"
+NBA_ROSTER_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams/{team_id}/roster"
+NBA_INJURIES_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries"
+NBA_GAMELOG_URL = "https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/{player_id}/gamelog"
+TENNIS_SINGLES_SLUG = {"atp": "mens-singles", "wta": "womens-singles"}
+
+_PLAYER_ID_RE = re.compile(r"/id/(\d+)/")
+
+
+# ------------------------------------------------------------------ kommande matcher
+@dataclass(frozen=True)
+class UpcomingMatch:
+    event_id: str
+    sport: Sport
+    start_time: datetime
+    name: str
+    competitors: list[dict]           # [{"id","name","home_away"}] (home_away är None för tennis)
+    venue_city: Optional[str] = None  # bara NBA - matchar nba_model.predict_nba_game(venue_city=...)
+
+
+def fetch_upcoming_matches(
+    sport: Sport, now: datetime, window_hours: int = 36, fetch: FetchJson = http_get_json
+) -> list[UpcomingMatch]:
+    """Matcher som INTE är avslutade och vars starttid ligger i [now, now + window_hours].
+
+    Skannar ett UTC-datum i taget över fönstret (samma princip som CLAUDE.md kräver: ett rullande
+    36-timmarsfönster så att NBA-nattmatcher i US Eastern Time aldrig tappas vid dygnsbrytning).
+    """
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("`now` måste vara tidszonsmedveten (UTC).")
+    end = now + timedelta(hours=window_hours)
+    out: list[UpcomingMatch] = []
+    seen_ids: set[str] = set()
+    day = now
+    while day.date() <= end.date():
+        ymd = day.strftime("%Y%m%d")
+        url = NBA_SCOREBOARD.format(ymd=ymd) if sport == "nba" else TENNIS_SCOREBOARD.format(tour=sport, ymd=ymd)
+        data = fetch(url)
+        if data is None:
+            log.warning("ESPN scoreboard (%s) ej nåbar för %s", sport, ymd)
+            day += timedelta(days=1)
+            continue
+        for event in data.get("events") or []:
+            for comp in _iter_match_competitions(sport, event):
+                parsed = _parse_upcoming(sport, event, comp)
+                if parsed is None or parsed.event_id in seen_ids:
+                    continue
+                if not (now <= parsed.start_time <= end):
+                    continue
+                seen_ids.add(parsed.event_id)
+                out.append(parsed)
+        day += timedelta(days=1)
+    out.sort(key=lambda m: m.start_time)
+    return out
+
+
+def _iter_match_competitions(sport: Sport, event: dict):
+    if sport == "nba":
+        yield from event.get("competitions") or []
+        return
+    slug = TENNIS_SINGLES_SLUG[sport]
+    for grouping in event.get("groupings") or []:
+        if (grouping.get("grouping") or {}).get("slug", grouping.get("slug")) != slug:
+            continue
+        yield from grouping.get("competitions") or []
+
+
+def _parse_upcoming(sport: Sport, event: dict, comp: dict) -> Optional[UpcomingMatch]:
+    status = ((comp.get("status") or {}).get("type")) or {}
+    if status.get("completed"):
+        return None
+    raw_date = comp.get("date") or comp.get("startDate")
+    if not raw_date:
+        return None
+    try:
+        start = datetime.fromisoformat(str(raw_date).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if start.tzinfo is None or start.utcoffset() is None:
+        # Aldrig observerat i riktiga ESPN-svar (alltid "Z"/offset) - men gissa ALDRIG tidszon:
+        # hoppa över matchen hellre än att riskera en felaktig tidsförskjutning i 36h-fönstret.
+        log.warning("Hoppar över %s: naiv starttid utan tidszon (%r).", comp.get("id"), raw_date)
+        return None
+    competitors = []
+    for c in comp.get("competitors") or []:
+        if not isinstance(c, dict):
+            return None
+        name = (c.get("team") or {}).get("displayName") or (c.get("athlete") or {}).get("displayName")
+        if name is None:
+            return None
+        competitors.append({"id": c.get("id"), "name": name, "home_away": c.get("homeAway")})
+    if len(competitors) != 2:
+        return None
+    venue_city = None
+    if sport == "nba":
+        venue_city = ((comp.get("venue") or {}).get("address") or {}).get("city")
+    cid = comp.get("id")
+    if cid is None:
+        return None
+    return UpcomingMatch(event_id=str(cid), sport=sport, start_time=start,
+                         name=event.get("name", ""), competitors=competitors, venue_city=venue_city)
+
+
+# ---------------------------------------------------------------------- NBA
+@dataclass(frozen=True)
+class NbaTeamRef:
+    team_id: str
+    abbreviation: str
+    display_name: str
+
+
+def fetch_nba_teams(fetch: FetchJson = http_get_json) -> list[NbaTeamRef]:
+    data = fetch(NBA_TEAMS_URL)
+    if data is None:
+        return []
+    leagues = (data.get("sports") or [{}])[0].get("leagues") or [{}]
+    teams = leagues[0].get("teams") or []
+    out = []
+    for t in teams:
+        team = t.get("team") or {}
+        tid = team.get("id")
+        if tid is None:
+            continue
+        out.append(NbaTeamRef(team_id=str(tid), abbreviation=team.get("abbreviation", ""),
+                              display_name=team.get("displayName", "")))
+    return out
+
+
+@dataclass(frozen=True)
+class NbaRosterPlayer:
+    player_id: str
+    full_name: str
+    position: Optional[str]
+    injury_status: Optional[str]   # RÅ ESPN-sträng ("Out", ...) - haiku_cleaner normaliserar, inte vi.
+
+
+def fetch_nba_roster(team_id: str, fetch: FetchJson = http_get_json) -> list[NbaRosterPlayer]:
+    data = fetch(NBA_ROSTER_URL.format(team_id=team_id))
+    if data is None:
+        return []
+    out = []
+    for a in data.get("athletes") or []:
+        pid = a.get("id")
+        if pid is None:
+            continue
+        injuries = a.get("injuries") or []
+        status = injuries[0].get("status") if injuries else None
+        out.append(NbaRosterPlayer(player_id=str(pid), full_name=a.get("fullName", ""),
+                                   position=(a.get("position") or {}).get("abbreviation"),
+                                   injury_status=status))
+    return out
+
+
+@dataclass(frozen=True)
+class NbaInjuryReport:
+    team_name: str
+    player_id: Optional[str]       # extraherat ur spelarkortslänken (ESPN ger ingen direkt id-nyckel här)
+    player_name: str
+    status: str                    # ESPN:s egen sträng ("Out", "Day-To-Day", ...), onormaliserad
+    short_comment: str
+    long_comment: str
+    return_date: Optional[str]     # ESPN:s details.returnDate ("YYYY-MM-DD") eller None
+    date: Optional[datetime]
+
+
+def fetch_nba_injuries(fetch: FetchJson = http_get_json) -> list[NbaInjuryReport]:
+    data = fetch(NBA_INJURIES_URL)
+    if data is None:
+        return []
+    out = []
+    for team in data.get("injuries") or []:
+        team_name = team.get("displayName", "")
+        for inj in team.get("injuries") or []:
+            athlete = inj.get("athlete") or {}
+            when = None
+            if inj.get("date"):
+                try:
+                    when = datetime.fromisoformat(str(inj["date"]).replace("Z", "+00:00"))
+                except ValueError:
+                    when = None
+            out.append(NbaInjuryReport(
+                team_name=team_name, player_id=_extract_player_id(athlete.get("links") or []),
+                player_name=athlete.get("displayName", ""), status=inj.get("status", ""),
+                short_comment=inj.get("shortComment", ""), long_comment=inj.get("longComment", ""),
+                return_date=(inj.get("details") or {}).get("returnDate"), date=when,
+            ))
+    return out
+
+
+def _extract_player_id(links: list[dict]) -> Optional[str]:
+    """ESPN:s injuries-endpoint ger ingen numerisk athlete-id-nyckel direkt (verifierat) - bara en
+    spelarkortslänk som .../player/_/id/<ID>/<slug>. Extraherat deterministiskt, aldrig gissat."""
+    for link in links:
+        if not isinstance(link, dict):
+            continue
+        m = _PLAYER_ID_RE.search(link.get("href") or "")
+        if m:
+            return m.group(1)
+    return None
+
+
+@dataclass(frozen=True)
+class NbaGamelogEntry:
+    event_id: str
+    date: datetime
+    minutes: Optional[float]
+
+
+def fetch_nba_player_recent_minutes(
+    player_id: str, n: int = 5, fetch: FetchJson = http_get_json
+) -> list[NbaGamelogEntry]:
+    """Spelarens senaste `n` matchers speltid, nyast->äldst. Bara innevarande säsong (seasonTypes[0]).
+    Minutkolumnens index slås upp via `names`-listan (inte hårdkodat) - robust mot ev. schemaändring."""
+    data = fetch(NBA_GAMELOG_URL.format(player_id=player_id))
+    if data is None:
+        return []
+    names = data.get("names", [])
+    if "minutes" not in names:
+        log.warning("NBA-gamelog för spelare %s saknar 'minutes'-kolumn - hoppar över.", player_id)
+        return []
+    min_idx = names.index("minutes")
+    events_meta = data.get("events", {}) or {}
+    season_types = data.get("seasonTypes") or []
+    if not season_types:
+        return []
+    rows: list[NbaGamelogEntry] = []
+    for category in season_types[0].get("categories") or []:
+        for ev in category.get("events") or []:
+            eid = str(ev.get("eventId"))
+            stats = ev.get("stats") or []
+            if len(stats) <= min_idx:
+                continue
+            meta = events_meta.get(eid) or {}
+            game_date = meta.get("gameDate")
+            if not game_date:
+                continue
+            try:
+                when = datetime.fromisoformat(str(game_date).replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if when.tzinfo is None or when.utcoffset() is None:
+                # Aldrig observerat i riktiga svar - men gissa ALDRIG tidszon, hoppa över istället
+                # för att riskera fel sorteringsordning bland "senaste 5 matcherna".
+                log.warning("Hoppar över gamelog-post %s: naivt gameDate (%r).", eid, game_date)
+                continue
+            try:
+                minutes: Optional[float] = float(stats[min_idx])
+            except (TypeError, ValueError):
+                minutes = None
+            rows.append(NbaGamelogEntry(event_id=eid, date=when, minutes=minutes))
+    rows.sort(key=lambda r: r.date, reverse=True)
+    return rows[:n]
+
+
+# -------------------------------------------------------------------- tennis
+@dataclass(frozen=True)
+class TennisRecentMatch:
+    date: datetime
+    won: bool
+    opponent_espn_id: str
+    sets_played: Optional[int]
+    total_games: Optional[int]
+
+
+def fetch_tennis_recent_matches(
+    tour: Tour, player_espn_id: str, now: datetime, lookback_days: int = 30, n: int = 5,
+    fetch: FetchJson = http_get_json, pause: float = 0.3,
+) -> list[TennisRecentMatch]:
+    """Återanvänder Fas 2:s VERIFIERADE ESPN-skanning (tennis_biometrics_loader.fetch_espn_results)
+    istället för att duplicera eller gissa en tennis-gamelog-endpoint - ESPN har ingen sådan
+    (testat empiriskt: 404 på samma mönster som fungerar för NBA)."""
+    results = fetch_espn_results(tour, fetch, now, days=lookback_days, pause=pause)
+    if results is None:
+        return []
+    rows: list[TennisRecentMatch] = []
+    for r in results:
+        if r["winner_espn_id"] == player_espn_id:
+            rows.append(TennisRecentMatch(date=r["date"], won=True, opponent_espn_id=r["loser_espn_id"],
+                                          sets_played=r.get("sets_played"), total_games=r.get("total_games")))
+        elif r["loser_espn_id"] == player_espn_id:
+            rows.append(TennisRecentMatch(date=r["date"], won=False, opponent_espn_id=r["winner_espn_id"],
+                                          sets_played=r.get("sets_played"), total_games=r.get("total_games")))
+    rows.sort(key=lambda r: r.date, reverse=True)
+    return rows[:n]
