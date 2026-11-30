@@ -159,21 +159,34 @@ function tick30() { _dispatchEvent("tick30", {}); }
 function tick5() { _dispatchEvent("tick5", {}); }
 function tickDaily() { _dispatchEvent("tick-daily", {}); }
 
+// Tre försök med paus: Google svarar ibland tillfälligt "server error occurred while reading from
+// storage" när skriptegenskaperna läses (sett live 2026-11-30) - för tickDaily skulle ett enda sådant
+// fel annars betyda en missad dag.
 function _dispatchEvent(eventType, payload) {
-  const pat = PropertiesService.getScriptProperties().getProperty("GITHUB_PAT");
-  if (!pat) {
-    throw new Error("GITHUB_PAT saknas i Script Properties - se SETUP.md.");
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const pat = PropertiesService.getScriptProperties().getProperty("GITHUB_PAT");
+      if (!pat) {
+        throw new Error("GITHUB_PAT saknas i Script Properties - se SETUP.md.");
+      }
+      const resp = UrlFetchApp.fetch("https://api.github.com/repos/" + GITHUB_REPO + "/dispatches", {
+        method: "post",
+        contentType: "application/json",
+        headers: {Authorization: "Bearer " + pat, Accept: "application/vnd.github+json"},
+        muteHttpExceptions: true,
+        payload: JSON.stringify({event_type: eventType, client_payload: payload}),
+      });
+      if (resp.getResponseCode() === 204) {
+        return;
+      }
+      lastErr = new Error("GitHub dispatch " + eventType + " svarade " + resp.getResponseCode() + ": " + resp.getContentText());
+    } catch (err) {
+      lastErr = err;
+    }
+    Utilities.sleep(3000 * attempt);
   }
-  const resp = UrlFetchApp.fetch("https://api.github.com/repos/" + GITHUB_REPO + "/dispatches", {
-    method: "post",
-    contentType: "application/json",
-    headers: {Authorization: "Bearer " + pat, Accept: "application/vnd.github+json"},
-    muteHttpExceptions: true,
-    payload: JSON.stringify({event_type: eventType, client_payload: payload}),
-  });
-  if (resp.getResponseCode() !== 204) {
-    throw new Error("GitHub dispatch " + eventType + " svarade " + resp.getResponseCode() + ": " + resp.getContentText());
-  }
+  throw lastErr;
 }
 
 function _rowKey(matchId, market, selection) {
