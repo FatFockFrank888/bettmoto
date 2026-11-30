@@ -127,6 +127,43 @@ def over_probability(exp_total_points: float, total_line: float) -> float:
     return float(norm.cdf((exp_total_points - total_line) / TOTAL_SD))
 
 
+def _is_integer_line(line: float) -> bool:
+    return abs(line - round(line)) < 1e-9
+
+
+def side_spread_probs(side_margin: float, line: float) -> tuple[float, float]:
+    """(P(vinst), P(push)) för ETT LAG med handikapp `line` (bookmaker-konvention: laget täcker om
+    sin egen faktiska marginal + line > 0). `side_margin` = förväntad marginal SETT FRÅN DET LAGET
+    (hemmalag: margin; bortalag: -margin - normalfördelningen är symmetrisk, så samma formel gäller).
+
+    Faktiska NBA-marginaler är heltal, och modellen är kontinuerlig (N(side_margin, 11.5)):
+      * halvpoängslinje (t.ex. -5.5): push omöjlig; P(vinst) är EXAKT spread_cover_probability,
+        som redan motsvarar kontinuitetskorrigeringen P(marginal >= 6) = P(X > 5.5).
+      * heltalslinje (alt-linjer som -5): push när faktisk marginal == 5 - kontinuitetskorrigerat
+        P(4.5 < X < 5.5), P(vinst) = P(X > 5.5). Annars hade halva push-massan tyst räknats som
+        vinst och edgen blivit för hög på just heltalslinjer."""
+    if _is_integer_line(line):
+        k = -line
+        upper = float(norm.cdf((k + 0.5 - side_margin) / MARGIN_SD))
+        lower = float(norm.cdf((k - 0.5 - side_margin) / MARGIN_SD))
+        return 1.0 - upper, upper - lower
+    return spread_cover_probability(side_margin, line), 0.0
+
+
+def total_probs(exp_total_points: float, line: float, side: Literal["over", "under"]) -> tuple[float, float]:
+    """(P(vinst), P(push)) för över/under på totalpoäng. Halvpoängslinje -> exakt
+    over_probability / 1 - over_probability; heltalslinje -> kontinuitetskorrigerad push
+    P(line - 0.5 < X < line + 0.5) (samma resonemang som side_spread_probs)."""
+    if side not in ("over", "under"):
+        raise ValueError(f"side måste vara 'over' eller 'under', fick {side!r}.")
+    if _is_integer_line(line):
+        upper = float(norm.cdf((line + 0.5 - exp_total_points) / TOTAL_SD))
+        lower = float(norm.cdf((line - 0.5 - exp_total_points) / TOTAL_SD))
+        return (1.0 - upper, upper - lower) if side == "over" else (lower, upper - lower)
+    p_over = over_probability(exp_total_points, line)
+    return (p_over, 0.0) if side == "over" else (1.0 - p_over, 0.0)
+
+
 # ------------------------------------------------------------ huvudfunktion
 def predict_nba_game(
     home: NbaTeamInputs,

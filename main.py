@@ -90,6 +90,7 @@ omdirigeringar) och förblir nästan direkt.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import random
@@ -100,8 +101,10 @@ from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 
-from src.agents.decision_engine import KeyFactor, evaluate_bet
+from src.agents.bet_selector import MatchContext, ProbFn, evaluate_lines, select_bets
+from src.agents.decision_engine import KeyFactor
 from src.agents.injury_classifier import classify_news_items
+from src.analysis.recent_form import analysis_payload, nba_recent_games, tennis_recent_games
 from src.data_fetchers import espn_fetcher as ef
 from src.data_fetchers import live_tennis_api as lta
 from src.data_fetchers import stat_api_nba as stat_nba
@@ -110,9 +113,10 @@ from src.data_fetchers import kambi_odds as kambi
 from src.data_fetchers.tennis_biometrics_loader import run_update as update_tennis_db
 from src.database.db_manager import DatabaseManager
 from src.grader import grade_pending_bets
-from src.models.nba_model import NbaTeamInputs, predict_nba_game
+from src.models.nba_model import NbaTeamInputs, predict_nba_game, side_spread_probs, team_pace, total_probs
+from src.models.tennis_lines import build_tennis_line_model
 from src.models.tennis_model import TennisPlayerInputs, predict_tennis_match
-from src.sheets_sync.webhook_sender import confirm_and_publish, suggest_bet
+from src.sheets_sync.webhook_sender import confirm_and_publish, record_shadow, suggest_bet
 from src.utils.entity_resolver import normalize_name, resolve_nba_team, resolve_tennis_player
 from src.utils.tournament_surface import resolve_tournament_surface, update_tournament_surfaces
 
@@ -224,7 +228,9 @@ def mode_poll_telegram(
                 send_confirmation(telegram_token, telegram_chat_id, row["match_name"], row["selection"], row["stake_sek"])
         else:
             counts["not_found"] += 1
-            answer_callback_query(telegram_token, req.callback_query_id, "Hittades inte (redan taget?).")
+            answer_callback_query(telegram_token, req.callback_query_id,
+                                  "Matchen har redan startat - förslaget gäller inte längre." if status == "EXPIRED"
+                                  else "Hittades inte (redan taget?).")
     if new_offset is not None:
         db.set_setting("telegram_last_update_id", str(new_offset))
     return counts
@@ -274,6 +280,51 @@ def _relevant_injury_facts(facts: list, *names: str) -> list:
     return [f for f in facts if normalize_name(f.entity_name) in targets]
 
 
+def _record_selection(sel, db, telegram_token, telegram_chat_id, counts: dict[str, int], label: str) -> None:
+    """Persisterar bet_selector:s val: PASS -> förslag (Telegram + sajt), bästa nära-miss -> skuggspel."""
+    for note in sel.notes:
+        log.info("%s: %s", label, note)
+    for decision in sel.picks:
+        status = suggest_bet(decision, db, telegram_token=telegram_token, telegram_chat_id=telegram_chat_id)
+        if status == "SUGGESTED":
+            counts["suggested"] += 1
+    for decision in sel.shadows:
+        if record_shadow(decision, db) == "SHADOW":
+            counts["shadow"] += 1
+
+
+def _tennis_prob_fn(result, line_model) -> ProbFn:
+    """Modellens (P(vinst), P(push)) per Kambi-utfall. h2h = modellens slutliga, blandade
+    sannolikhet (Markov+Elo+trötthet); handikapp/totals ur den KALIBRERADE games-fördelningen
+    (tennis_lines.py - matchvinsten där är exakt samma tal, så marknaderna motsäger inte varandra)."""
+    def prob(ln: kambi.MarketLine):
+        if ln.market == "h2h":
+            p_a = result.model_prob_a
+            return (p_a if ln.side == "a" else 1.0 - p_a), 0.0
+        if ln.market == "spreads":
+            return line_model.handicap_probs(ln.side, ln.line)
+        return line_model.total_probs(ln.side, ln.line)
+    return prob
+
+
+def _tennis_analysis_fn(names: dict[str, str], games: dict[str, list], iocs: dict[str, Optional[str]],
+                        line_model, tournament: str, surface: str, best_of: int):
+    def build(ln: kambi.MarketLine) -> dict:
+        pick = "a" if ln.market == "totals" else ln.side
+        opp = "b" if pick == "a" else "a"
+        if ln.market == "totals":
+            expected = {"Förväntade games (modell)": round(line_model.expected_total_games, 2)}
+        else:
+            margin = line_model.expected_game_margin_a * (1 if pick == "a" else -1)
+            expected = {f"Förväntad games-marginal {names[pick]} (modell)": round(margin, 2)}
+        payload = analysis_payload(ln.market, ln.side, ln.line, names[pick], names[opp],
+                                   games[pick], games[opp], expected, unit="games")
+        payload["participants"] = [{"name": names[s], "ioc": iocs.get(s)} for s in ("a", "b")]
+        payload["context"] = {"tournament": tournament, "surface": surface, "best_of": best_of}
+        return payload
+    return build
+
+
 def mode_live_tennis(
     db: DatabaseManager, bankroll_sek: float, telegram_token: Optional[str] = None,
     telegram_chat_id: Optional[str] = None,
@@ -287,16 +338,16 @@ def mode_live_tennis(
     2. `surface_resolver`/`best_of_for_match` (default: den Sackmann-härledda databasen via
        db_surface_resolver, respektive Grand Slam-listan) om (1) saknas eller inte har matchen.
 
-    Odds: Kambis öppna flöde (Paf/Svenska Spel/ATG - se src/data_fetchers/kambi_odds.py), inte
-    The Odds API (innehåller ingen av de tre bolagen användaren faktiskt spelar hos, verifierat).
-
-    PASS-beslut skickas INTE längre direkt till Sheets - se webhook_sender.suggest_bet (FAS:
-    "Ta spelet"). `telegram_token`/`telegram_chat_id` styr om ett Telegram-förslag skickas.
+    ETAPP 3: ALLA marknader och linjer hos Kambi (Paf/Svenska Spel/ATG) - h2h för båda spelarna,
+    varje game handicap-linje och varje total games-linje - bedöms; bet_selector väljer högst ett
+    sid-spel och ett total-spel per match (se dess moduldocstring). PASS -> förslag ("Ta spelet"),
+    bästa nära-miss -> skuggspel. match_name är nu "Spelare A – Spelare B" (ESPN:s event-namn för
+    tennis är TURNERINGENS namn - det sparas istället i analysens context).
     """
     now = now or datetime.now(timezone.utc)
     surface_resolver = surface_resolver or db_surface_resolver(db)
     counts = {"analyzed": 0, "skipped_unresolved_player": 0, "skipped_unknown_surface": 0,
-             "skipped_no_odds": 0, "suggested": 0}
+             "skipped_no_odds": 0, "suggested": 0, "shadow": 0, "lines_evaluated": 0}
     injury_facts = classify_news_items(aggregate_news())
 
     for tour in ("atp", "wta"):
@@ -333,7 +384,8 @@ def mode_live_tennis(
                     counts["skipped_unresolved_player"] += 1
                     continue
                 (pid_a, _), (pid_b, _) = resolved
-                name_a, name_b = players_by_id[pid_a]["full_name"], players_by_id[pid_b]["full_name"]
+                row_a, row_b = players_by_id[pid_a], players_by_id[pid_b]
+                name_a, name_b = row_a["full_name"], row_b["full_name"]
 
                 lt_match = (lta.find_match_by_names(live_tennis_matches, name_a, name_b, near_time=match.start_time)
                            if live_tennis_matches else None)
@@ -343,39 +395,47 @@ def mode_live_tennis(
                     continue
                 best_of = (lt_match.best_of if lt_match else None) or best_of_for_match(tour, match.name)
 
-                player_a = _player_inputs_from_db_row(players_by_id[pid_a])
-                player_b = _player_inputs_from_db_row(players_by_id[pid_b])
+                player_a = _player_inputs_from_db_row(row_a)
+                player_b = _player_inputs_from_db_row(row_b)
                 result = predict_tennis_match(player_a, player_b, tour.upper(), surface, best_of, match.start_time)
                 if result.status != "OK":
                     counts["skipped_unresolved_player"] += 1
                     continue
 
-                lines = kambi.find_h2h_line(kambi_matches, name_a, name_b, tour)
-                if lines is None:
-                    counts["skipped_no_odds"] += 1
-                    continue
-                best_line = next(
-                    (ln for ln in lines if normalize_name(ln.outcome_name) == normalize_name(name_a)), None,
-                )
-                if best_line is None:
+                lines = kambi.find_lines(kambi_matches, name_a, name_b, tour, near_time=match.start_time)
+                if not lines:
                     counts["skipped_no_odds"] += 1
                     continue
 
+                line_model = build_tennis_line_model(result.p_serve_a, result.p_serve_b, best_of, result.model_prob_a)
+                names = {"a": name_a, "b": name_b}
+                games = {"a": tennis_recent_games(json.loads(row_a.get("recent_matches_json") or "[]"), best_of),
+                         "b": tennis_recent_games(json.loads(row_b.get("recent_matches_json") or "[]"), best_of)}
                 elo_field = f"elo_{surface}"
-                decision = evaluate_bet(
-                    match_id=match.event_id, sport="tennis", match_name=match.name, market="h2h",
-                    selection=name_a, best_price=best_line.best_price, no_vig_prob=best_line.true_prob,
-                    model_prob=result.model_prob_a, bankroll_sek=bankroll_sek,
-                    key_diagnostics={"elo": KeyFactor(
-                        "Elo-skillnad", (getattr(player_a, elo_field) or 0) - (getattr(player_b, elo_field) or 0)
-                    )},
+                elo_diff = KeyFactor("Elo-skillnad (underlag)",
+                                     (getattr(player_a, elo_field) or 0) - (getattr(player_b, elo_field) or 0))
+                serve = KeyFactor("Serve-edge A (poäng)", (result.p_serve_a - result.p_serve_b) * 100, " %")
+                ctx = MatchContext(
+                    match_id=match.event_id, sport="tennis", match_name=f"{name_a} – {name_b}",
+                    names=names, start_time=match.start_time.isoformat(), bankroll_sek=bankroll_sek,
+                    key_diagnostics={
+                        "h2h": {"elo": elo_diff, "serve": serve},
+                        "spreads": {"margin": KeyFactor("Förväntad games-marginal A",
+                                                        line_model.expected_game_margin_a, " games"),
+                                    "elo": elo_diff, "serve": serve},
+                        "totals": {"total": KeyFactor("Förväntade games", line_model.expected_total_games, " games"),
+                                   "serve_sum": KeyFactor("Serve-styrka (summa)",
+                                                          (result.p_serve_a + result.p_serve_b) * 100, " %")},
+                    },
                     injury_facts=_relevant_injury_facts(injury_facts, name_a, name_b),
+                    analysis_for=_tennis_analysis_fn(names, games, {"a": row_a.get("ioc"), "b": row_b.get("ioc")},
+                                                     line_model, match.name, surface, best_of),
                 )
+                decisions = evaluate_lines(lines, _tennis_prob_fn(result, line_model), ctx)
                 counts["analyzed"] += 1
-                if decision.stealth_status == "PASS":
-                    status = suggest_bet(decision, db, telegram_token=telegram_token, telegram_chat_id=telegram_chat_id)
-                    if status == "SUGGESTED":
-                        counts["suggested"] += 1
+                counts["lines_evaluated"] += len(decisions)
+                _record_selection(select_bets(decisions), db, telegram_token, telegram_chat_id, counts,
+                                  f"tennis {match.event_id}")
             except Exception:
                 # En enskild matchs oväntade fel (t.ex. ett ofullständigt API-svar) ska aldrig
                 # stoppa resten av körningen - logga och fortsätt med nästa match.
@@ -409,6 +469,36 @@ def _played_day_before(games: list, game_day: int) -> bool:
     return any(g.day == prev_day and g.status == "Final" for g in games)
 
 
+def _nba_prob_fn(result) -> ProbFn:
+    """(P(vinst), P(push)) per Kambi-utfall ur nba_model: h2h = N(marginal, 11.5) > 0; spreads =
+    side_spread_probs ur lagets eget perspektiv (bortalaget: -marginal); totals = total_probs."""
+    def prob(ln: kambi.MarketLine):
+        side_margin = result.margin if ln.side == "a" else -result.margin
+        if ln.market == "h2h":
+            p_home = result.h2h_win_prob_home
+            return (p_home if ln.side == "a" else 1.0 - p_home), 0.0
+        if ln.market == "spreads":
+            return side_spread_probs(side_margin, ln.line)
+        return total_probs(result.exp_total_points, ln.line, ln.side)
+    return prob
+
+
+def _nba_analysis_fn(names: dict[str, str], games: dict[str, list], logos: dict[str, Optional[str]], result):
+    def build(ln: kambi.MarketLine) -> dict:
+        pick = "a" if ln.market == "totals" else ln.side
+        opp = "b" if pick == "a" else "a"
+        if ln.market == "totals":
+            expected = {"Förväntade poäng (modell)": round(result.exp_total_points, 1)}
+        else:
+            margin = result.margin if pick == "a" else -result.margin
+            expected = {f"Förväntad marginal {names[pick]} (modell)": round(margin, 1)}
+        payload = analysis_payload(ln.market, ln.side, ln.line, names[pick], names[opp],
+                                   games[pick], games[opp], expected, unit="poäng")
+        payload["participants"] = [{"name": names[s], "logo": logos.get(s)} for s in ("a", "b")]
+        return payload
+    return build
+
+
 def mode_live_nba(
     db: DatabaseManager, bankroll_sek: float, stat_api_key: Optional[str],
     telegram_token: Optional[str] = None, telegram_chat_id: Optional[str] = None,
@@ -417,11 +507,12 @@ def mode_live_nba(
     """Live-analys för NBA. Se main.py:s moduldocstring för den kvarstående, medvetna förenklingen
     (ingen kvantitativ spelartillgänglighets-justering än - bara kvalitativa riskflaggor).
 
-    Odds: Kambis öppna flöde (Paf/Svenska Spel/ATG), inte The Odds API - se mode_live_tennis.
-    PASS-beslut föreslås via Telegram, skickas inte direkt till Sheets - se mode_live_tennis."""
+    ETAPP 3: ALLA marknader/linjer hos Kambi (moneyline båda lagen, varje spread- och total-linje
+    inkl. alt-linjer) bedöms; bet_selector väljer högst ett sid-spel och ett total-spel per match.
+    a = hemmalaget, b = bortalaget (ESPN:s home/away - Kambis egen ordning används inte)."""
     now = now or datetime.now(timezone.utc)
     counts = {"analyzed": 0, "skipped_unresolved_team": 0, "skipped_no_stats": 0,
-             "skipped_no_odds": 0, "suggested": 0}
+             "skipped_no_odds": 0, "suggested": 0, "shadow": 0, "lines_evaluated": 0}
     if not stat_api_key:
         log.warning("live (NBA): STAT_API_KEY saknas - NBA-analys hoppas över helt.")
         return counts
@@ -451,6 +542,7 @@ def mode_live_nba(
     # olika lags senaste-N-serier (t.ex. om de mötte varandra, eller om ett lag spelar flera
     # matcher i samma slate) och skulle annars hämtas från STAT-API på nytt varje gång.
     stats_cache: dict = {}
+    id_to_abbr = {tid: abbr for abbr, tid in stat_nba.TEAM_IDS.items()}
 
     for match in upcoming:
         try:
@@ -489,34 +581,37 @@ def mode_live_nba(
             result = predict_nba_game(home_team, away_team, [], [], match.venue_city or "",
                                       league_avg["avg_pace"], league_avg["avg_ortg"])
 
-            lines = kambi.find_h2h_line(kambi_matches, home["name"], away["name"], "nba")
-            if lines is None:
-                counts["skipped_no_odds"] += 1
-                continue
-            best_line = next(
-                (ln for ln in lines if normalize_name(ln.outcome_name) == normalize_name(home["name"])), None,
-            )
-            if best_line is None:
+            lines = kambi.find_lines(kambi_matches, home["name"], away["name"], "nba", near_time=match.start_time)
+            if not lines:
                 counts["skipped_no_odds"] += 1
                 continue
 
-            decision = evaluate_bet(
-                match_id=match.event_id, sport="nba", match_name=match.name, market="h2h",
-                selection=home["name"], best_price=best_line.best_price, no_vig_prob=best_line.true_prob,
-                model_prob=result.h2h_win_prob_home, bankroll_sek=bankroll_sek,
+            names = {"a": home["name"], "b": away["name"]}
+            games = {"a": nba_recent_games(home_games, home_team_id, id_to_abbr),
+                     "b": nba_recent_games(away_games, away_team_id, id_to_abbr)}
+            logos = {"a": ef.nba_logo_url(home.get("abbr")), "b": ef.nba_logo_url(away.get("abbr"))}
+            margin_kf = KeyFactor("Förväntad marginal (hemma)", result.margin, " poäng")
+            pace_kf = KeyFactor("Förväntad pace",
+                                (team_pace(home_team) * team_pace(away_team)) / league_avg["avg_pace"])
+            ctx = MatchContext(
+                match_id=match.event_id, sport="nba", match_name=match.name, names=names,
+                start_time=match.start_time.isoformat(), bankroll_sek=bankroll_sek,
                 key_diagnostics={
-                    "margin": KeyFactor("Förväntad marginal (hemma)", result.margin, " poäng"),
-                    "pace": KeyFactor("Förväntad pace", (home_team.pace_last10 + away_team.pace_last10) / 2),
+                    "h2h": {"margin": margin_kf, "pace": pace_kf},
+                    "spreads": {"margin": margin_kf, "pace": pace_kf},
+                    "totals": {"total": KeyFactor("Förväntade poäng", result.exp_total_points, " poäng"),
+                               "pace": pace_kf},
                 },
                 injury_facts=_relevant_injury_facts(injury_facts, home["name"], away["name"]),
                 sport_fatigue_note=("Blowout-risk flaggad - lugnare Q4 förväntas (totalen sänkt)."
                                     if result.blowout_risk else None),
+                analysis_for=_nba_analysis_fn(names, games, logos, result),
             )
+            decisions = evaluate_lines(lines, _nba_prob_fn(result), ctx)
             counts["analyzed"] += 1
-            if decision.stealth_status == "PASS":
-                status = suggest_bet(decision, db, telegram_token=telegram_token, telegram_chat_id=telegram_chat_id)
-                if status == "SUGGESTED":
-                    counts["suggested"] += 1
+            counts["lines_evaluated"] += len(decisions)
+            _record_selection(select_bets(decisions), db, telegram_token, telegram_chat_id, counts,
+                              f"NBA {match.event_id}")
         except Exception:
             log.exception("live (NBA): oväntat fel vid analys av match %s (%s) - hoppar över.",
                          match.event_id, match.name)

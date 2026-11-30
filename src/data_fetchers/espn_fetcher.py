@@ -120,7 +120,10 @@ def _parse_upcoming(sport: Sport, event: dict, comp: dict) -> Optional[UpcomingM
         name = (c.get("team") or {}).get("displayName") or (c.get("athlete") or {}).get("displayName")
         if name is None:
             return None
-        competitors.append({"id": c.get("id"), "name": name, "home_away": c.get("homeAway")})
+        competitors.append({"id": c.get("id"), "name": name, "home_away": c.get("homeAway"),
+                            # ESPN:s EGNA lagförkortning (t.ex. "gs", "ny") - krävs för logotyp-URL:en,
+                            # som inte använder samma förkortningar som entity_resolver (GSW, NYK).
+                            "abbr": (c.get("team") or {}).get("abbreviation")})
     if len(competitors) != 2:
         return None
     venue_city = None
@@ -150,6 +153,11 @@ class LiveScore:
 
 
 _NBA_LOGO_URL = "https://a.espncdn.com/i/teamlogos/nba/500/{abbr}.png"
+
+
+def nba_logo_url(espn_abbr: Optional[str]) -> Optional[str]:
+    """Logotyp ur ESPN:s EGEN förkortning (competitor.team.abbreviation) - None om den saknas."""
+    return _NBA_LOGO_URL.format(abbr=espn_abbr.lower()) if espn_abbr else None
 
 
 def fetch_live_scores(sport: Sport, now: datetime, fetch: FetchJson = http_get_json) -> list[LiveScore]:

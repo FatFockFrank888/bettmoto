@@ -12,6 +12,7 @@ import pandas as pd
 import pytest
 
 import main as app
+import src.agents.bet_selector as bsel
 import src.data_fetchers.tennis_biometrics_loader as loader
 from src.agents.decision_engine import KeyFactor, evaluate_bet
 from src.agents.injury_classifier import InjuryFact
@@ -25,6 +26,13 @@ from src.sheets_sync.webhook_sender import confirm_and_publish, send_grade_updat
 from src.utils.tournament_surface import build_tournament_surface_index, resolve_tournament_surface, update_tournament_surfaces
 
 NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+
+
+def _ml(side, p, price, market="h2h", line=None, main=True):
+    """Kambi-utfall (etapp 3:s MarketLine) för live-testerna."""
+    return app.kambi.MarketLine(market=market, side=side, line=line, true_prob=p, best_price=price,
+                                best_bookmaker="paf", n_bookmakers=1, is_main_line=main,
+                                prices=(("paf", price),))
 
 
 # =================================================================== decision_engine
@@ -432,7 +440,8 @@ def test_grade_pending_bets_won_lost_and_void_walkover_retirement(tmp_path):
         return None
 
     counts = grade_pending_bets(db, now=NOW, fetch=fake_fetch)
-    assert counts == {"graded": 4, "ungradeable_market": 1, "not_found": 0}
+    # m5 (spreads, legacy-rad utan sparad linje) finns inte i facit -> not_found, lämnas PENDING.
+    assert counts == {"graded": 4, "graded_shadow": 0, "ungradeable_market": 0, "not_found": 1, "expired": 0}
 
     results = {r["match_id"]: r for r in db.get_matches_by_status("WON") + db.get_matches_by_status("LOST")
               + db.get_matches_by_status("VOID")}
@@ -536,22 +545,22 @@ def test_mode_live_tennis_full_pipeline_with_surface_and_odds(tmp_path, monkeypa
                                       {"id": "2", "name": "Player Two", "home_away": None}])
     monkeypatch.setattr(app.ef, "fetch_upcoming_matches", lambda tour, now, window_hours=36: [match] if tour == "atp" else [])
     monkeypatch.setattr(app.kambi, "fetch_matches", lambda tour: {"paf": []})
-    monkeypatch.setattr(app.kambi, "find_h2h_line", lambda matches, name_a, name_b, sport: [
-        app.kambi.DeviggedLine(outcome_name="Player One", true_prob=0.6, best_price=1.70, best_bookmaker="paf", n_bookmakers=1),
-        app.kambi.DeviggedLine(outcome_name="Player Two", true_prob=0.4, best_price=2.30, best_bookmaker="paf", n_bookmakers=1),
+    monkeypatch.setattr(app.kambi, "find_lines", lambda matches, name_a, name_b, sport, near_time=None: [
+        _ml("a", 0.6, 1.70),
+        _ml("b", 0.4, 2.30),
     ])
     monkeypatch.setattr(app, "aggregate_news", lambda: [])
     # Spionerar på evaluate_bet (anropas ALLTID, oavsett PASS/REJECT) - inte suggest_bet
     # (bara anropad vid PASS, och den riktiga edgen här kan hamna på REJECT_ANOMALY beroende på
     # testdatans Elo-skillnad - det är inte vad det här testet ska bero på).
     calls = []
-    orig_evaluate_bet = app.evaluate_bet
+    orig_evaluate_bet = bsel.evaluate_bet
 
     def spying_evaluate_bet(**kwargs):
         calls.append(kwargs)
         return orig_evaluate_bet(**kwargs)
 
-    monkeypatch.setattr(app, "evaluate_bet", spying_evaluate_bet)
+    monkeypatch.setattr(bsel, "evaluate_bet", spying_evaluate_bet)
 
     counts = app.mode_live_tennis(db, bankroll_sek=10000,
                                   surface_resolver=lambda name: "hard", now=NOW)
@@ -559,9 +568,13 @@ def test_mode_live_tennis_full_pipeline_with_surface_and_odds(tmp_path, monkeypa
     assert counts["skipped_no_odds"] == 0 and counts["skipped_unresolved_player"] == 0
     # Kärnan i kontrollpassets oro (4b): bekräfta att RÄTT spelares pris/namn hamnade i beslutet,
     # inte bara att något beslut gjordes - en ihopblandning av A/B skulle annars inte fångas.
-    assert len(calls) == 1
-    assert calls[0]["selection"] == "Player One" and calls[0]["best_price"] == pytest.approx(1.70, abs=1e-9)
-    assert calls[0]["match_name"] == "One vs Two"
+    # Etapp 3: båda spelarnas h2h bedöms; match_name är spelarna (ESPN:s event-namn = turneringen).
+    by_sel = {c["selection"]: c for c in calls}
+    assert set(by_sel) == {"Player One", "Player Two"}
+    assert by_sel["Player One"]["best_price"] == pytest.approx(1.70, abs=1e-9)
+    assert by_sel["Player Two"]["best_price"] == pytest.approx(2.30, abs=1e-9)
+    assert by_sel["Player One"]["model_prob"] + by_sel["Player Two"]["model_prob"] == pytest.approx(1.0)
+    assert by_sel["Player One"]["match_name"] == "Player One – Player Two"
 
 
 def test_mode_live_tennis_forwards_telegram_credentials(tmp_path, monkeypatch):
@@ -581,12 +594,12 @@ def test_mode_live_tennis_forwards_telegram_credentials(tmp_path, monkeypatch):
                                       {"id": "2", "name": "Player Two", "home_away": None}])
     monkeypatch.setattr(app.ef, "fetch_upcoming_matches", lambda tour, now, window_hours=36: [match] if tour == "atp" else [])
     monkeypatch.setattr(app.kambi, "fetch_matches", lambda tour: {"paf": []})
-    monkeypatch.setattr(app.kambi, "find_h2h_line", lambda matches, name_a, name_b, sport: [
-        app.kambi.DeviggedLine(outcome_name="Player One", true_prob=0.6, best_price=1.70, best_bookmaker="paf", n_bookmakers=1),
-        app.kambi.DeviggedLine(outcome_name="Player Two", true_prob=0.4, best_price=2.30, best_bookmaker="paf", n_bookmakers=1),
+    monkeypatch.setattr(app.kambi, "find_lines", lambda matches, name_a, name_b, sport, near_time=None: [
+        _ml("a", 0.6, 1.70),
+        _ml("b", 0.4, 2.30),
     ])
     monkeypatch.setattr(app, "aggregate_news", lambda: [])
-    monkeypatch.setattr(app, "evaluate_bet", lambda **kw: DecisionResult(
+    monkeypatch.setattr(bsel, "evaluate_bet", lambda **kw: DecisionResult(
         match_id="e1", sport="tennis", match_name="One vs Two", market="h2h", selection="Player One",
         odds=1.70, no_vig_prob=0.6, model_prob=0.65, edge_pct=5.0, stake_sek=100.0, stealth_status="PASS",
     ))
@@ -614,24 +627,25 @@ def test_mode_live_tennis_matches_correct_player_regardless_of_odds_outcome_orde
                                       {"id": "2", "name": "Player Two", "home_away": None}])
     monkeypatch.setattr(app.ef, "fetch_upcoming_matches", lambda tour, now, window_hours=36: [match] if tour == "atp" else [])
     monkeypatch.setattr(app.kambi, "fetch_matches", lambda tour: {"paf": []})
-    monkeypatch.setattr(app.kambi, "find_h2h_line", lambda matches, name_a, name_b, sport: [
-        app.kambi.DeviggedLine(outcome_name="Player Two", true_prob=0.4, best_price=2.30, best_bookmaker="paf", n_bookmakers=1),
-        app.kambi.DeviggedLine(outcome_name="Player One", true_prob=0.6, best_price=1.70, best_bookmaker="paf", n_bookmakers=1),
+    monkeypatch.setattr(app.kambi, "find_lines", lambda matches, name_a, name_b, sport, near_time=None: [
+        _ml("b", 0.4, 2.30),
+        _ml("a", 0.6, 1.70),
     ])
     monkeypatch.setattr(app, "aggregate_news", lambda: [])
     calls = []
-    orig_evaluate_bet = app.evaluate_bet
+    orig_evaluate_bet = bsel.evaluate_bet
 
     def spying_evaluate_bet(**kwargs):
         calls.append(kwargs)
         return orig_evaluate_bet(**kwargs)
 
-    monkeypatch.setattr(app, "evaluate_bet", spying_evaluate_bet)
+    monkeypatch.setattr(bsel, "evaluate_bet", spying_evaluate_bet)
 
     app.mode_live_tennis(db, bankroll_sek=10000,
                         surface_resolver=lambda name: "hard", now=NOW)
-    assert len(calls) == 1
-    assert calls[0]["selection"] == "Player One" and calls[0]["best_price"] == pytest.approx(1.70, abs=1e-9)
+    by_sel = {c["selection"]: c for c in calls}
+    assert by_sel["Player One"]["best_price"] == pytest.approx(1.70, abs=1e-9)
+    assert by_sel["Player Two"]["best_price"] == pytest.approx(2.30, abs=1e-9)
 
 
 def test_db_setting_roundtrip_and_overwrite(tmp_path):
@@ -977,9 +991,9 @@ def test_mode_live_tennis_prefers_live_tennis_api_over_fallback_resolver(tmp_pat
                                       {"id": "2", "name": "Player Two", "home_away": None}])
     monkeypatch.setattr(app.ef, "fetch_upcoming_matches", lambda tour, now, window_hours=36: [match] if tour == "atp" else [])
     monkeypatch.setattr(app.kambi, "fetch_matches", lambda tour: {"paf": []})
-    monkeypatch.setattr(app.kambi, "find_h2h_line", lambda matches, name_a, name_b, sport: [
-        app.kambi.DeviggedLine(outcome_name="Player One", true_prob=0.55, best_price=1.80, best_bookmaker="paf", n_bookmakers=1),
-        app.kambi.DeviggedLine(outcome_name="Player Two", true_prob=0.45, best_price=2.10, best_bookmaker="paf", n_bookmakers=1),
+    monkeypatch.setattr(app.kambi, "find_lines", lambda matches, name_a, name_b, sport, near_time=None: [
+        _ml("a", 0.55, 1.80),
+        _ml("b", 0.45, 2.10),
     ])
     monkeypatch.setattr(app, "aggregate_news", lambda: [])
 
@@ -996,8 +1010,8 @@ def test_mode_live_tennis_prefers_live_tennis_api_over_fallback_resolver(tmp_pat
     monkeypatch.setattr(app, "best_of_for_match", lambda tour, name: best_of_calls.append((tour, name)) or 3)
 
     calls = []
-    orig_evaluate_bet = app.evaluate_bet
-    monkeypatch.setattr(app, "evaluate_bet", lambda **kw: calls.append(kw) or orig_evaluate_bet(**kw))
+    orig_evaluate_bet = bsel.evaluate_bet
+    monkeypatch.setattr(bsel, "evaluate_bet", lambda **kw: calls.append(kw) or orig_evaluate_bet(**kw))
 
     counts = app.mode_live_tennis(db, bankroll_sek=10000,
                                   surface_resolver=lambda name: surface_calls.append(name) or "clay",
@@ -1005,5 +1019,6 @@ def test_mode_live_tennis_prefers_live_tennis_api_over_fallback_resolver(tmp_pat
     assert counts.get("errors", 0) == 0   # inget dolt undantag svaldes
     assert surface_calls == [] and best_of_calls == []   # Live Tennis API täckte matchen - fallback aldrig anropad
     assert counts["analyzed"] == 1 and counts["skipped_no_odds"] == 0
-    assert len(calls) == 1
-    assert calls[0]["model_prob"] is not None   # nådde faktiskt fram till evaluate_bet med grass/best_of=5
+    assert len(calls) == 2   # båda spelarnas h2h
+    assert all(c["model_prob"] is not None for c in calls)   # nådde evaluate_bet med grass/best_of=5
+    assert calls[0]["analysis"]["context"] == {"tournament": "One vs Two", "surface": "grass", "best_of": 5}

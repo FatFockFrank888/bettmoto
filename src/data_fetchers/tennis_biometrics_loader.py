@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -294,12 +296,107 @@ def parse_espn_competition(comp: dict[str, Any]) -> Optional[dict[str, Any]]:
     if not w_name or not l_name:
         return None
     sets_played, total_games = _match_sets_and_games(competitors)
+    w_games, l_games, w_sets = _per_player_games(winners[0], losers[0])
     return {
         "date": when,
         "winner": w_name, "winner_espn_id": str(winners[0].get("id")),
         "loser": l_name, "loser_espn_id": str(losers[0].get("id")),
         "sets_played": sets_played, "total_games": total_games,
+        # Etapp 3 (analysvyn): games per spelare, vunna set av vinnaren (=> best-of), avbruten match
+        "winner_games": w_games, "loser_games": l_games, "winner_sets": w_sets,
+        "retired": "retir" in str(stype.get("description", "")).lower(),
     }
+
+
+def _per_player_games(winner: dict[str, Any], loser: dict[str, Any]) -> tuple[Optional[int], Optional[int], Optional[int]]:
+    """(vinnarens games, förlorarens games, set vunna av vinnaren) ur linescores - (None,)*3 vid
+    ofullständig/inkonsekvent data. Ett tiebreak-set är 7-6 i `value` (verifierat live)."""
+    try:
+        wl, ll = winner.get("linescores") or [], loser.get("linescores") or []
+        if not wl or len(wl) != len(ll):
+            return None, None, None
+        wg = [int(float(s["value"])) for s in wl]
+        lg = [int(float(s["value"])) for s in ll]
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return None, None, None
+    if any(g > 7 for g in wg + lg):   # match-tiebreak redovisat som "set" - inte games, se grader.py
+        return None, None, None
+    return sum(wg), sum(lg), sum(1 for a, b in zip(wg, lg) if a > b)
+
+
+# ------------------------------------------------------- senaste matcher (analysvyn)
+RECENT_MATCHES_KEEP: int = 10
+_SET_TOKEN = re.compile(r"^(\d+)-(\d+)(\(\d+(-\d+)?\))?$")
+
+
+def parse_sackmann_score(score: object) -> Optional[tuple[int, int, int]]:
+    """'6-4 3-6 7-6(5)' -> (vinnarens games, förlorarens games, set vunna av vinnaren). None om
+    matchen inte spelades färdigt (RET/W/O/DEF/ABD) eller strängen inte går att tolka säkert -
+    gissas aldrig. Ett tiebreak-set räknas 7-6 (tiebreak-poängen inom parentes ignoreras)."""
+    if not isinstance(score, str) or not score.strip():
+        return None
+    wg = lg = w_sets = l_sets = 0
+    for token in score.split():
+        m = _SET_TOKEN.match(token)
+        if m is None:
+            return None
+        a, b = int(m.group(1)), int(m.group(2))
+        if a == b:
+            return None
+        wg, lg = wg + a, lg + b
+        w_sets, l_sets = w_sets + (a > b), l_sets + (b > a)
+    if w_sets not in (2, 3) or l_sets >= w_sets:
+        return None
+    return wg, lg, w_sets
+
+
+def build_recent_matches(
+    matches: pd.DataFrame, espn_results: Optional[list[dict[str, Any]]], name_index: dict[str, str],
+    names_by_pid: dict[str, str], now: datetime, keep: int = RECENT_MATCHES_KEEP,
+) -> dict[str, list[dict[str, Any]]]:
+    """{pid: [{"d", "opp", "gw", "gl", "bo"}, ...]} nyast först, högst `keep` per spelare.
+
+    Källor: Sackmanns score-strängar (äldre) + ESPN:s linescores (senaste ESPN_LOOKBACK_DAYS
+    dagarna, exakta matchdatum). Samma match från båda källorna räknas EN gång: en Sackmann-rad
+    stryks om ESPN har samma spelarpar 0-21 dagar efter turneringsstarten (samma fönster som
+    Elo-dubblettskyddet ovan). Sackmanns datum är turneringens STARTdatum (källans begränsning)."""
+    entries: dict[str, list[dict[str, Any]]] = {}
+    espn_pairs: set[tuple[str, str]] = set()
+    espn_dates: dict[tuple[str, str], list[date]] = {}
+    for r in espn_results or []:
+        if r.get("retired") or r.get("winner_games") is None or r.get("winner_sets") not in (2, 3):
+            continue
+        w = resolve_tennis_player(r["winner"], name_index)
+        l = resolve_tennis_player(r["loser"], name_index)
+        d = r["date"].date()
+        for me, opp_name, opp_hit, gw, gl in ((w, r["loser"], l, r["winner_games"], r["loser_games"]),
+                                               (l, r["winner"], w, r["loser_games"], r["winner_games"])):
+            if me is None:
+                continue
+            # vinnaren av en bäst-av-3 vinner exakt 2 set, av en bäst-av-5 exakt 3 -> best-of utan gissning
+            entries.setdefault(me[0], []).append({"d": d.isoformat(), "opp": opp_name, "gw": gw, "gl": gl,
+                                                   "bo": 5 if r["winner_sets"] == 3 else 3})
+        if w is not None and l is not None:
+            key = tuple(sorted((w[0], l[0])))
+            espn_pairs.add(key)   # type: ignore[arg-type]
+            espn_dates.setdefault(key, []).append(d)   # type: ignore[arg-type]
+
+    cutoff = pd.Timestamp(now.date()) - pd.Timedelta(days=400)
+    recent = matches[matches["tourney_date"] >= cutoff]
+    for wp, lp, td, score in zip(recent["winner_pid"], recent["loser_pid"], recent["tourney_date"], recent["score"]):
+        parsed = parse_sackmann_score(score)
+        if parsed is None:
+            continue
+        key = tuple(sorted((wp, lp)))
+        start = td.date()
+        if key in espn_pairs and any(0 <= (d - start).days <= 21 for d in espn_dates[key]):   # type: ignore[index]
+            continue
+        gw, gl, w_sets = parsed
+        bo = 5 if w_sets == 3 else 3
+        for me, opp, a, b in ((wp, lp, gw, gl), (lp, wp, gl, gw)):
+            entries.setdefault(me, []).append({"d": start.isoformat(), "opp": names_by_pid.get(opp, "?"),
+                                               "gw": a, "gl": b, "bo": bo})
+    return {pid: sorted(rows, key=lambda x: x["d"], reverse=True)[:keep] for pid, rows in entries.items()}
 
 
 def apply_espn_results(
@@ -354,10 +451,13 @@ def _player_static(players: pd.DataFrame, tour: str) -> dict[str, dict[str, Any]
         name = f"{first} {last}".strip()
         hand = str(rec.get("hand") or "U").upper()
         height = pd.to_numeric(rec.get("height"), errors="coerce")
+        ioc = rec.get("ioc")
         out[f"{tour.upper()}_{int(pid_raw)}"] = {
             "full_name": name,
             "hand": hand if hand in ("R", "L") else "U",
             "height_cm": None if pd.isna(height) else float(height),
+            # IOC-landskod (t.ex. 'SWE') - sajtens flaggor. NULL om fältet saknas, aldrig gissat.
+            "ioc": ioc.strip().upper() if isinstance(ioc, str) and len(ioc.strip()) == 3 else None,
         }
     return out
 
@@ -379,6 +479,7 @@ def build_tour_rows(tour: str, fetch_text: FetchText, fetch_json: Optional[Fetch
     espn_ids: dict[str, str] = {}
     last_match: dict[str, dict[str, Any]] = {}
     espn_ok = False
+    espn: Optional[list[dict[str, Any]]] = None
     if include_espn and fetch_json is not None:
         espn = fetch_espn_results(tour, fetch_json, now)
         if espn is None:
@@ -396,6 +497,9 @@ def build_tour_rows(tour: str, fetch_text: FetchText, fetch_json: Optional[Fetch
             log.info("ESPN %s: %d matcher hämtade, %d applicerade på Elo", tour.upper(), len(espn), applied)
             if unmatched:
                 log.warning("ESPN %s: %d namn kunde ej matchas (>=88%%): %s", tour.upper(), len(unmatched), unmatched[:20])
+
+    names_by_pid = {pid: info["full_name"] for pid, info in static.items()}
+    recent_matches = build_recent_matches(matches, espn if espn_ok else None, name_index, names_by_pid, now)
 
     rows: list[dict[str, Any]] = []
     for pid, st in stats.iterrows():
@@ -421,6 +525,8 @@ def build_tour_rows(tour: str, fetch_text: FetchText, fetch_json: Optional[Fetch
             "last_match_sets_played": last_match.get(pid, {}).get("sets_played"),
             "last_match_total_games": last_match.get(pid, {}).get("total_games"),
             "espn_id": espn_ids.get(pid),
+            "ioc": info.get("ioc"),
+            "recent_matches_json": json.dumps(recent_matches.get(pid, [])),
         })
     return rows
 

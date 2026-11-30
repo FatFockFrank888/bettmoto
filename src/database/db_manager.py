@@ -93,6 +93,7 @@ PLAYER_COLUMNS: tuple[str, ...] = (
     "overall_win_pct", "win_vs_lefty_pct", "win_vs_tall_pct", "win_vs_short_pct",
     "minutes_played_7d", "matches_played_7d",
     "last_match_date", "last_match_sets_played", "last_match_total_games", "espn_id",
+    "ioc", "recent_matches_json",
 )
 
 # Kolumner tillagda i tennis_players efter den ursprungliga SCHEMA-strängen. CREATE TABLE IF NOT EXISTS
@@ -104,6 +105,8 @@ _TENNIS_PLAYERS_MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("last_match_date", "TEXT"),
     ("last_match_sets_played", "INTEGER"),
     ("last_match_total_games", "INTEGER"),
+    ("ioc", "TEXT"),                  # landskod (IOC, t.ex. 'SWE') ur Sackmann - sajtens flaggor
+    ("recent_matches_json", "TEXT"),  # senaste 10 avslutade matcherna (games för/emot) - analysvyn
 )
 
 # Tillagda för "Ta spelet"-flödet (FAS: interface/overlay) - ett PASS-beslut lagras nu först som
@@ -115,11 +118,39 @@ _TENNIS_PLAYERS_MIGRATIONS: tuple[tuple[str, str], ...] = (
 _ANALYZED_MATCHES_MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("key_factors_json", "TEXT"),
     ("risk_flags_json", "TEXT"),
+    # ETAPP 3 (alla marknader + alt-linjer, 2026-11-30):
+    ("line", "REAL"),                         # NULL för h2h; spreads: handikapp sett från `pick`; totals: totalen
+    ("pick", "TEXT"),                         # deltagarnamn (h2h/spreads) eller 'Over'/'Under' - graderingens nyckel
+    ("bookmaker", "TEXT"),                    # bolaget med bästa priset när förslaget skapades
+    ("min_odds", "REAL"),                     # "spelbar till": lägsta odds som fortfarande ger >= 3.2 % edge
+    ("p_push", "REAL"),                       # modellens push-sannolikhet (heltalslinjer), annars 0
+    ("is_shadow", "INTEGER NOT NULL DEFAULT 0"),   # 1 = skuggspel (REJECT_LOW_EDGE, aldrig live)
+    ("start_time", "TEXT"),                   # matchstart UTC ISO - förslag kan inte tas efter start
+    ("analysis_json", "TEXT"),                # underlag för sajtens analysvy (senaste-10-serier m.m.)
 )
+
+# Spelstatusar (analyzed_matches.status):
+#   SUGGESTED -> (Ta spelet) -> PENDING -> WON/LOST/VOID     riktiga spel
+#   SUGGESTED -> (matchen startade utan att spelet togs) -> EXPIRED
+#   SHADOW -> WON/LOST/VOID                                   skuggspel (is_shadow=1), bara lokalt
+SIDE_MARKETS: tuple[str, ...] = ("h2h", "spreads")   # "sidan" av en match - högst ETT spel per match
+TOTAL_MARKETS: tuple[str, ...] = ("totals",)
 
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def parse_utc(raw: Optional[str]) -> Optional[datetime]:
+    """ISO-sträng -> tz-medveten datetime. En naiv tid tolkas som UTC (all tid i projektet lagras
+    som UTC) så att jämförelser mot datetime.now(timezone.utc) aldrig ger TypeError. None om oläsbar."""
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw)
+    except (TypeError, ValueError):
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
 class DatabaseManager:
@@ -266,18 +297,54 @@ class DatabaseManager:
         status: str = "PENDING",
         key_factors: Optional[list[str]] = None,
         risk_flags: Optional[list[str]] = None,
+        line: Optional[float] = None,
+        pick: Optional[str] = None,
+        bookmaker: Optional[str] = None,
+        min_odds: Optional[float] = None,
+        p_push: float = 0.0,
+        is_shadow: bool = False,
+        start_time: Optional[str] = None,
+        analysis: Optional[dict[str, Any]] = None,
     ) -> bool:
         """Returnerar True om raden skapades, False om (match_id, market, selection) redan fanns."""
         with self.connect() as conn:
             cur = conn.execute(
                 "INSERT OR IGNORE INTO analyzed_matches (match_id, sport, match_name, market, selection, odds, "
-                "no_vig_prob, model_prob, edge_pct, stake_sek, status, created_at, key_factors_json, risk_flags_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "no_vig_prob, model_prob, edge_pct, stake_sek, status, created_at, key_factors_json, risk_flags_json, "
+                "line, pick, bookmaker, min_odds, p_push, is_shadow, start_time, analysis_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (match_id, sport, match_name, market, selection, odds, no_vig_prob, model_prob,
                  edge_pct, stake_sek, status, utc_now_iso(),
-                 json.dumps(key_factors or []), json.dumps(risk_flags or [])),
+                 json.dumps(key_factors or []), json.dumps(risk_flags or []),
+                 line, pick, bookmaker, min_odds, p_push, 1 if is_shadow else 0, start_time,
+                 json.dumps(analysis) if analysis is not None else None),
             )
             return cur.rowcount == 1
+
+    def promote_shadow_to_suggestion(
+        self, *, match_id: str, market: str, selection: str, odds: float, no_vig_prob: float,
+        model_prob: float, edge_pct: float, stake_sek: float, key_factors: list[str], risk_flags: list[str],
+        bookmaker: Optional[str], min_odds: Optional[float], p_push: float, analysis: Optional[dict[str, Any]],
+    ) -> bool:
+        """Ett skuggspel (samma match/marknad/selection) har nu blivit ett riktigt PASS-beslut - samma
+        rad blir ett förslag med de NYA värdena (UNIQUE(match_id, market, selection) tillåter inte
+        två rader). Bara en rad som fortfarande är ett oavgjort skuggspel (status SHADOW) påverkas."""
+        with self.connect() as conn:
+            cur = conn.execute(
+                "UPDATE analyzed_matches SET is_shadow = 0, status = 'SUGGESTED', odds = ?, no_vig_prob = ?, "
+                "model_prob = ?, edge_pct = ?, stake_sek = ?, key_factors_json = ?, risk_flags_json = ?, "
+                "bookmaker = ?, min_odds = ?, p_push = ?, analysis_json = ?, created_at = ? "
+                "WHERE match_id = ? AND market = ? AND selection = ? AND is_shadow = 1 AND status = 'SHADOW'",
+                (odds, no_vig_prob, model_prob, edge_pct, stake_sek, json.dumps(key_factors), json.dumps(risk_flags),
+                 bookmaker, min_odds, p_push, json.dumps(analysis) if analysis is not None else None, utc_now_iso(),
+                 match_id, market, selection),
+            )
+            return cur.rowcount == 1
+
+    def get_bets_for_match(self, match_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            cur = conn.execute("SELECT * FROM analyzed_matches WHERE match_id = ?", (match_id,))
+            return [dict(r) for r in cur.fetchall()]
 
     def get_match(self, match_id: str, market: str, selection: str) -> Optional[dict[str, Any]]:
         with self.connect() as conn:
@@ -288,11 +355,22 @@ class DatabaseManager:
             row = cur.fetchone()
             return dict(row) if row else None
 
-    def confirm_suggested_match(self, match_id: str, market: str, selection: str) -> bool:
+    def confirm_suggested_match(
+        self, match_id: str, market: str, selection: str, now: Optional[datetime] = None,
+    ) -> bool:
         """SUGGESTED -> PENDING ("Ta spelet" bekräftad, se FAS: interface/overlay). Returnerar
-        False utan att ändra något om raden inte finns ELLER inte längre är SUGGESTED (t.ex.
-        redan bekräftad tidigare, eller aldrig ett riktigt förslag) - gör det omöjligt att
-        "ta" ett spel som inte bottens eget PASS-beslut faktiskt föreslog."""
+        False utan att ändra något om raden inte finns, inte längre är SUGGESTED (t.ex. redan
+        bekräftad, eller aldrig ett riktigt förslag) ELLER om matchen redan har startat (oddsen i
+        förslaget gäller inte längre - ett spel efter start vore ett annat spel än det som
+        analyserades). Gör det omöjligt att "ta" ett spel som bottens eget PASS-beslut inte föreslog."""
+        now = now or datetime.now(timezone.utc)
+        row = self.get_match(match_id, market, selection)
+        if row is None or row["status"] != "SUGGESTED":
+            return False
+        if row.get("start_time"):
+            start = parse_utc(row["start_time"])
+            if start is None or start <= now:
+                return False   # redan startad, eller oläsbar starttid - bekräfta inte på en gissning
         with self.connect() as conn:
             cur = conn.execute(
                 "UPDATE analyzed_matches SET status = 'PENDING' "
@@ -300,6 +378,17 @@ class DatabaseManager:
                 (match_id, market, selection),
             )
             return cur.rowcount == 1
+
+    def expire_stale_suggestions(self, now: Optional[datetime] = None) -> int:
+        """SUGGESTED-förslag vars match redan startat utan att spelet togs -> EXPIRED (räknas aldrig
+        som spel i bokföringen). Returnerar antal rader som ändrades."""
+        now = now or datetime.now(timezone.utc)
+        expired = 0
+        for row in self.get_matches_by_status("SUGGESTED"):
+            start = parse_utc(row.get("start_time"))
+            if start is not None and start <= now:
+                expired += self.update_match_result(row["match_id"], row["market"], row["selection"], "EXPIRED", None)
+        return expired
 
     def update_match_result(
         self, match_id: str, market: str, selection: str, status: str, profit_sek: Optional[float]

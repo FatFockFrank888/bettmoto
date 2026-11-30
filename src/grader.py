@@ -11,9 +11,18 @@ Tennis-specialfall (master-specen):
     avbrutna matcher (1-bolls- vs fullmatchsregel). Vi GISSAR ALDRIG vilken regel som gäller hos
     användarens eget spelbolag - Void + tydlig notis, användaren dubbelkollar själv.
 
-Begränsning (dokumenterad, inte gissad bort): bara h2h-marknaden graderas automatiskt. spreads/
-totals kräver en numerisk linje som INTE lagras i dagens databasschema (bara `selection`-textsträngen)
-- de lämnas PENDING med en räknare i returvärdet, istället för att gissa linjen ur en textsträng.
+ETAPP 3 (2026-11-30): ALLA tre marknader graderas - h2h (vinnare), spreads (sidans egna poäng/games
+minus motståndarens + linjen) och totals (summan mot linjen). Linje och sida läses ur databasens
+egna kolumner `line`/`pick` (sparade när förslaget skapades), aldrig tolkade ur en textsträng.
+  - NBA: ESPN:s slutresultat per lag (`score`) - INKLUSIVE övertid, samma som Kambis marknader
+    ("Including Overtime").
+  - Tennis: summan av games per set ur ESPN:s `linescores` (ett vunnet tiebreak räknas som ett game,
+    7-6 - verifierat live: `value` är games, tiebreak-poängen ligger separat i `tiebreak`). Samma
+    konvention som bokmakarens total games/game handicap.
+  - Exakt på linjen (heltalslinje) = push -> VOID, insatsen tillbaka (profit 0).
+  - Walkover/Retirement -> VOID med notis för ALLA marknader (samma princip som tidigare).
+Skuggspel (status SHADOW) graderas på exakt samma sätt men BARA lokalt - inget GRADE-webhook-anrop,
+de finns inte i Sheets. Förslag som aldrig togs innan matchstart sätts till EXPIRED.
 """
 from __future__ import annotations
 
@@ -121,7 +130,7 @@ def _grade_h2h_winner(comp: dict, selection: str, odds: float, stake_sek: float)
     return GradeOutcome(status="LOST", profit_sek=-stake_sek)
 
 
-def _grade_tennis_competition(comp: dict, selection: str, odds: float, stake_sek: float) -> GradeOutcome:
+def _tennis_void_reason(comp: dict) -> Optional[GradeOutcome]:
     description = str(((comp.get("status") or {}).get("type") or {}).get("description", "")).lower()
     if any(w in description for w in ("walkover", "w/o", "default")):
         return GradeOutcome(status="VOID", profit_sek=0.0, note="Walkover - matchen spelades aldrig.")
@@ -131,23 +140,109 @@ def _grade_tennis_competition(comp: dict, selection: str, odds: float, stake_sek
             note="Retirement (RET) satt till Void. Spelbolag har olika regler för avbrutna matcher "
                 "(1-bolls- vs fullmatchsregel) - dubbelkolla ditt spelbolags regelverk manuellt.",
         )
-    return _grade_h2h_winner(comp, selection, odds, stake_sek)
+    return None
+
+
+def _grade_tennis_competition(comp: dict, selection: str, odds: float, stake_sek: float) -> GradeOutcome:
+    return _tennis_void_reason(comp) or _grade_h2h_winner(comp, selection, odds, stake_sek)
+
+
+def _competitor_points(comp: dict, sport: str) -> Optional[list[tuple[str, int]]]:
+    """[(namn, poäng)] för matchens två deltagare - NBA: slutpoäng inkl. övertid; tennis: summa games
+    över alla set. None om något saknas eller är oläsbart (graderas då inte - gissas aldrig)."""
+    out: list[tuple[str, int]] = []
+    for c in comp.get("competitors") or []:
+        if not isinstance(c, dict):
+            return None
+        name = (c.get("athlete") or {}).get("displayName") or (c.get("team") or {}).get("displayName")
+        if not name:
+            return None
+        try:
+            if sport == "nba":
+                points = int(float(c.get("score")))
+            else:
+                sets = c.get("linescores") or []
+                if not sets:
+                    return None
+                games = [int(float(s["value"])) for s in sets]
+                # Ett vanligt set har högst 7 games (7-6/7-5). Ett värde > 7 betyder att ESPN
+                # redovisat t.ex. ett 10-poängs match-tiebreak som eget "set" (10-8) - att summera
+                # det som 18 games vore fel, så matchen graderas inte automatiskt (gissas aldrig).
+                if any(g > 7 for g in games):
+                    return None
+                points = sum(games)
+        except (TypeError, ValueError, KeyError):
+            return None
+        out.append((name, points))
+    if len(out) != 2:
+        return None
+    if sport != "nba":
+        n_sets = [len(c.get("linescores") or []) for c in comp.get("competitors") or []]
+        if n_sets[0] != n_sets[1]:
+            return None
+    return out
+
+
+def _settle(value: float, odds: float, stake_sek: float, push_note: str) -> GradeOutcome:
+    """value > 0 vinst, == 0 push (insatsen tillbaka), < 0 förlust."""
+    if abs(value) < 1e-9:
+        return GradeOutcome(status="VOID", profit_sek=0.0, note=push_note)
+    if value > 0:
+        return GradeOutcome(status="WON", profit_sek=stake_sek * (odds - 1.0))
+    return GradeOutcome(status="LOST", profit_sek=-stake_sek)
+
+
+def _grade_line_market(comp: dict, bet: dict) -> Optional[GradeOutcome]:
+    """spreads/totals. None = kan inte graderas (saknad linje/poäng) - lämnas oförändrad."""
+    line = bet.get("line")
+    if line is None:
+        return None
+    pts = _competitor_points(comp, bet["sport"])
+    if pts is None:
+        return None
+    odds, stake = bet["odds"], bet["stake_sek"]
+    if bet["market"] == "totals":
+        pick = (bet.get("pick") or bet["selection"].split(" ")[0]).lower()
+        if pick not in ("over", "under"):
+            return None
+        total = pts[0][1] + pts[1][1]
+        diff = total - line if pick == "over" else line - total
+        return _settle(diff, odds, stake, f"Push: totalen landade exakt på {line:g}.")
+    pick = bet.get("pick") or ""
+    matched = [i for i, (name, _) in enumerate(pts) if _names_match(name, pick)]
+    if len(matched) != 1:
+        return GradeOutcome(status="VOID", profit_sek=0.0,
+                            note=f"'{pick}' kunde inte entydigt kopplas till matchens deltagare "
+                                 f"({', '.join(n for n, _ in pts)}) - granska manuellt.")
+    own, opp = pts[matched[0]][1], pts[1 - matched[0]][1]
+    return _settle(own - opp + line, odds, stake, f"Push: marginalen landade exakt på linjen {line:+g}.")
+
+
+def grade_bet(comp: dict, bet: dict) -> Optional[GradeOutcome]:
+    """Ett spel (databasrad) mot en avslutad ESPN-match. None = inte graderbart just nu."""
+    if bet["sport"] != "nba":
+        void = _tennis_void_reason(comp)
+        if void is not None:
+            return void
+    if bet["market"] == "h2h":
+        return _grade_h2h_winner(comp, bet.get("pick") or bet["selection"], bet["odds"], bet["stake_sek"])
+    return _grade_line_market(comp, bet)
 
 
 def grade_pending_bets(
     db: DatabaseManager, now: Optional[datetime] = None, fetch: FetchJson = http_get_json,
     webhook_url: Optional[str] = None, post: PostFn = http_post_json, webhook_secret: Optional[str] = None,
 ) -> dict[str, int]:
-    """Rättar PENDING h2h-spel mot ESPN. Skickar action:'GRADE' till Sheets för varje graderat spel
-    om webhook_url anges (annars bara lokal databasuppdatering, t.ex. för offline-körning/tester)."""
+    """Rättar PENDING-spel (alla marknader) och SHADOW-skuggspel mot ESPN. Skickar action:'GRADE'
+    till Sheets för varje graderat RIKTIGT spel om webhook_url anges - aldrig för skuggspel (de finns
+    inte i Sheets). Sätter också ej tagna förslag vars match startat till EXPIRED."""
     now = now or datetime.now(timezone.utc)
-    pending = db.get_matches_by_status("PENDING")
-    counts = {"graded": 0, "ungradeable_market": 0, "not_found": 0}
+    counts = {"graded": 0, "graded_shadow": 0, "ungradeable_market": 0, "not_found": 0,
+              "expired": db.expire_stale_suggestions(now)}
+    pending = db.get_matches_by_status("PENDING") + db.get_matches_by_status("SHADOW")
 
     ids_by_espn_sport: dict[str, set[str]] = {}
     for bet in pending:
-        if bet["market"] != "h2h":
-            continue
         if bet["sport"] == "nba":
             ids_by_espn_sport.setdefault("nba", set()).add(bet["match_id"])
         else:
@@ -159,16 +254,16 @@ def grade_pending_bets(
         comps.update(_scan_completed_competitions(espn_sport, ids, now, fetch=fetch))
 
     for bet in pending:
-        if bet["market"] != "h2h":
-            counts["ungradeable_market"] += 1
-            continue
         comp = comps.get(bet["match_id"])
         if comp is None:
             counts["not_found"] += 1
             continue
-        outcome = (_grade_tennis_competition(comp, bet["selection"], bet["odds"], bet["stake_sek"])
-                  if bet["sport"] != "nba" else
-                  _grade_h2h_winner(comp, bet["selection"], bet["odds"], bet["stake_sek"]))
+        outcome = grade_bet(comp, bet)
+        if outcome is None:
+            log.warning("Spel %s/%s/%s kunde inte graderas (saknad linje/poäng i datan) - lämnas %s.",
+                        bet["match_id"], bet["market"], bet["selection"], bet["status"])
+            counts["ungradeable_market"] += 1
+            continue
         updated = db.update_match_result(bet["match_id"], bet["market"], bet["selection"],
                                          outcome.status, outcome.profit_sek)
         if not updated:
@@ -178,9 +273,12 @@ def grade_pending_bets(
                        bet["match_id"], bet["market"], bet["selection"])
             counts["not_found"] += 1
             continue
-        counts["graded"] += 1
         if outcome.note:
             log.info("Spel %s graderat %s: %s", bet["match_id"], outcome.status, outcome.note)
+        if bet.get("is_shadow"):
+            counts["graded_shadow"] += 1
+            continue
+        counts["graded"] += 1
         if webhook_url:
             sent = send_grade_update(bet["match_id"], bet["market"], bet["selection"], outcome.status,
                                      outcome.profit_sek, bet["sport"], webhook_url, post=post,

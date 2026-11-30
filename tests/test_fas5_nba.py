@@ -8,6 +8,7 @@ from typing import Optional
 import pytest
 
 import main as app
+import src.agents.bet_selector as bsel
 from src.agents.decision_engine import DecisionResult
 from src.data_fetchers import stat_api_nba as stat_nba
 from src.data_fetchers.espn_fetcher import UpcomingMatch
@@ -17,6 +18,13 @@ NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
 
 
 # =============================================================== stat_api_nba
+def _ml(side, p, price, market="h2h", line=None, main=True):
+    """Kambi-utfall (etapp 3:s MarketLine) för live-testerna."""
+    return app.kambi.MarketLine(market=market, side=side, line=line, true_prob=p, best_price=price,
+                                best_bookmaker="paf", n_bookmakers=1, is_main_line=main,
+                                prices=(("paf", price),))
+
+
 def test_current_nba_season_id_october_boundary():
     assert stat_nba.current_nba_season_id(datetime(2026, 11, 30, tzinfo=timezone.utc)) == 2026
     assert stat_nba.current_nba_season_id(datetime(2026, 10, 1, tzinfo=timezone.utc)) == 2026
@@ -280,7 +288,7 @@ def test_mode_live_nba_without_stat_api_key_skips_entirely(tmp_path, monkeypatch
     counts = app.mode_live_nba(db, bankroll_sek=10000,
                                stat_api_key=None, now=NOW)
     assert counts == {"analyzed": 0, "skipped_unresolved_team": 0, "skipped_no_stats": 0,
-                      "skipped_no_odds": 0, "suggested": 0}
+                      "skipped_no_odds": 0, "suggested": 0, "shadow": 0, "lines_evaluated": 0}
 
 
 def test_mode_live_nba_without_league_averages_skips(tmp_path, monkeypatch):
@@ -289,7 +297,8 @@ def test_mode_live_nba_without_league_averages_skips(tmp_path, monkeypatch):
     counts = app.mode_live_nba(db, bankroll_sek=10000,
                                stat_api_key="KEY", now=NOW)
     assert counts == {"analyzed": 0, "skipped_unresolved_team": 0, "skipped_no_stats": 0,
-                      "skipped_no_odds": 0, "suggested": 0}   # inget ligasnitt sparat -> hoppar över utan krasch
+                      "skipped_no_odds": 0, "suggested": 0, "shadow": 0,
+                      "lines_evaluated": 0}   # inget ligasnitt sparat -> hoppar över utan krasch
 
 
 def test_mode_live_nba_full_pipeline(tmp_path, monkeypatch):
@@ -304,9 +313,9 @@ def test_mode_live_nba_full_pipeline(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(app.ef, "fetch_upcoming_matches", lambda sport, now, window_hours=36: [match] if sport == "nba" else [])
     monkeypatch.setattr(app.kambi, "fetch_matches", lambda sport: {"paf": []})
-    monkeypatch.setattr(app.kambi, "find_h2h_line", lambda matches, name_a, name_b, sport: [
-        app.kambi.DeviggedLine(outcome_name="Boston Celtics", true_prob=0.55, best_price=1.80, best_bookmaker="paf", n_bookmakers=1),
-        app.kambi.DeviggedLine(outcome_name="Los Angeles Lakers", true_prob=0.45, best_price=2.10, best_bookmaker="paf", n_bookmakers=1),
+    monkeypatch.setattr(app.kambi, "find_lines", lambda matches, name_a, name_b, sport, near_time=None: [
+        _ml("a", 0.55, 1.80),
+        _ml("b", 0.45, 2.10),
     ])
     monkeypatch.setattr(app, "aggregate_news", lambda: [])
 
@@ -333,8 +342,8 @@ def test_mode_live_nba_full_pipeline(tmp_path, monkeypatch):
 
     monkeypatch.setattr(app.stat_nba, "build_team_inputs", fake_build_team_inputs)
     calls = []
-    orig_evaluate_bet = app.evaluate_bet
-    monkeypatch.setattr(app, "evaluate_bet", lambda **kw: calls.append(kw) or orig_evaluate_bet(**kw))
+    orig_evaluate_bet = bsel.evaluate_bet
+    monkeypatch.setattr(bsel, "evaluate_bet", lambda **kw: calls.append(kw) or orig_evaluate_bet(**kw))
     predict_calls = []
     orig_predict = app.predict_nba_game
     monkeypatch.setattr(app, "predict_nba_game", lambda home_team, away_team, *a, **kw:
@@ -344,11 +353,17 @@ def test_mode_live_nba_full_pipeline(tmp_path, monkeypatch):
                                stat_api_key="FAKEKEY", now=NOW)
     assert counts["skipped_unresolved_team"] == 0 and counts["skipped_no_stats"] == 0
     assert counts["skipped_no_odds"] == 0
-    assert counts["analyzed"] == 1
-    assert len(calls) == 1
-    assert calls[0]["selection"] == "Boston Celtics" and calls[0]["best_price"] == pytest.approx(1.80)
-    assert calls[0]["sport"] == "nba" and calls[0]["market"] == "h2h"
-    assert 0.0 < calls[0]["model_prob"] < 1.0   # riktigt uträknat av predict_nba_game, inte ett dummy-värde
+    assert counts["analyzed"] == 1 and counts["lines_evaluated"] == 2
+    # Etapp 3: BÅDA lagens h2h-utfall bedöms (tidigare bara hemmalaget) - rätt pris till rätt lag.
+    by_sel = {c["selection"]: c for c in calls}
+    assert set(by_sel) == {"Boston Celtics", "Los Angeles Lakers"}
+    assert by_sel["Boston Celtics"]["best_price"] == pytest.approx(1.80)
+    assert by_sel["Los Angeles Lakers"]["best_price"] == pytest.approx(2.10)
+    assert by_sel["Boston Celtics"]["sport"] == "nba" and by_sel["Boston Celtics"]["market"] == "h2h"
+    p_home = by_sel["Boston Celtics"]["model_prob"]
+    assert 0.0 < p_home < 1.0   # riktigt uträknat av predict_nba_game, inte ett dummy-värde
+    assert by_sel["Los Angeles Lakers"]["model_prob"] == pytest.approx(1.0 - p_home, abs=1e-12)
+    assert by_sel["Boston Celtics"]["start_time"] == (NOW + timedelta(hours=5)).isoformat()
     assert len(predict_calls) == 1
     home_team_inputs, away_team_inputs = predict_calls[0]
     assert home_team_inputs.is_back_to_back is True    # BOS: match dagen innan (ET) - verkligen kopplat in
@@ -368,9 +383,9 @@ def test_mode_live_nba_forwards_telegram_credentials(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(app.ef, "fetch_upcoming_matches", lambda sport, now, window_hours=36: [match] if sport == "nba" else [])
     monkeypatch.setattr(app.kambi, "fetch_matches", lambda sport: {"paf": []})
-    monkeypatch.setattr(app.kambi, "find_h2h_line", lambda matches, name_a, name_b, sport: [
-        app.kambi.DeviggedLine(outcome_name="Boston Celtics", true_prob=0.55, best_price=1.80, best_bookmaker="paf", n_bookmakers=1),
-        app.kambi.DeviggedLine(outcome_name="Los Angeles Lakers", true_prob=0.45, best_price=2.10, best_bookmaker="paf", n_bookmakers=1),
+    monkeypatch.setattr(app.kambi, "find_lines", lambda matches, name_a, name_b, sport, near_time=None: [
+        _ml("a", 0.55, 1.80),
+        _ml("b", 0.45, 2.10),
     ])
     monkeypatch.setattr(app, "aggregate_news", lambda: [])
     monkeypatch.setattr(app.stat_nba, "fetch_team_games", lambda team_id, season_id, key: [
@@ -381,7 +396,7 @@ def test_mode_live_nba_forwards_telegram_credentials(tmp_path, monkeypatch):
     })
     # Tvingar PASS oavsett vad den riktiga edge-uträkningen råkar ge för denna syntetiska data -
     # testet gäller bara att telegram-uppgifterna FÖRS VIDARE till suggest_bet, inte Kelly-matematiken.
-    monkeypatch.setattr(app, "evaluate_bet", lambda **kw: DecisionResult(
+    monkeypatch.setattr(bsel, "evaluate_bet", lambda **kw: DecisionResult(
         match_id="e1", sport="nba", match_name="Lakers at Celtics", market="h2h", selection="Boston Celtics",
         odds=1.80, no_vig_prob=0.6, model_prob=0.65, edge_pct=5.0, stake_sek=100.0, stealth_status="PASS",
     ))

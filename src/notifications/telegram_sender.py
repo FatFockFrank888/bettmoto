@@ -40,17 +40,36 @@ def _take_callback_data(sport: str, match_id: str, market: str, selection: str) 
     return data
 
 
+MARKET_LABELS: dict[str, str] = {"h2h": "Matchvinnare", "spreads": "Handikapp", "totals": "Totalt"}
+BOOKMAKER_LABELS: dict[str, str] = {"paf": "Paf", "svenskaspel": "Svenska Spel", "atg": "ATG"}
+
+
+def format_suggestion_text(decision: DecisionResult) -> str:
+    """Förslagets text: marknad, linje (ingår i selection), bolag, odds, "spelbar till", modell- vs
+    marknadssannolikhet, edge och insats - allt användaren behöver för att lägga spelet själv."""
+    market = MARKET_LABELS.get(decision.market, decision.market)
+    unit = " games" if decision.sport == "tennis" and decision.market != "h2h" else ""
+    bookmaker = BOOKMAKER_LABELS.get(decision.bookmaker or "", decision.bookmaker or "okänt bolag")
+    lines = [
+        f"🎯 {decision.match_name}",
+        f"{market}: {decision.selection}{unit}",
+        f"Odds {decision.odds:.2f} hos {bookmaker}"
+        + (f"  ·  spelbar till {decision.min_odds:.2f}" if decision.min_odds else ""),
+        f"Modell {decision.model_prob * 100:.1f} % vs marknad {decision.no_vig_prob * 100:.1f} %",
+        f"Edge {decision.edge_pct:.1f} %  ·  Insats {decision.stake_sek:.0f} kr",
+    ]
+    if decision.p_push > 0:
+        lines.append(f"Push-risk {decision.p_push * 100:.1f} % (heltalslinje)")
+    return "\n".join(lines)
+
+
 def send_suggestion(
     token: str, chat_id: str, decision: DecisionResult, post: PostFn = http_post_json,
 ) -> bool:
     """Skickar ett FÖRSLAGET spel (inte bokfört) med "Ta spelet"-knapp om callback_data får plats,
     annars samma meddelande utan knapp. Returnerar True vid lyckad POST till Telegrams API
     (säger inget om huruvida användaren sedan trycker knappen)."""
-    text = (
-        f"🎯 {decision.match_name}\n"
-        f"{decision.selection} @ {decision.odds:.2f}\n"
-        f"Edge: {decision.edge_pct:.1f}%  ·  Insats: {decision.stake_sek:.0f} kr"
-    )
+    text = format_suggestion_text(decision)
     payload: dict = {"chat_id": chat_id, "text": text}
     callback_data = _take_callback_data(decision.sport, decision.match_id, decision.market, decision.selection)
     if callback_data is not None:

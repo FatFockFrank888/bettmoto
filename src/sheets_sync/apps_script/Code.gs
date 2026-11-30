@@ -19,21 +19,32 @@
 //     kunna läsas av vem som helst med redigeringsåtkomst till scriptet).
 //   - Telegrams webhook måste pekas hit en gång (setWebhook, se SETUP.md).
 //
-// SHARED_SECRET/TAKE_SECRET nedan MÅSTE vara exakt samma värden som WEBHOOK_SHARED_SECRET
-// respektive TAKE_SECRET i .env. Redan ifyllda - byt INTE ut här utan att byta i .env också.
+// SÄKERHET (ändrat 2026-11-30, etapp 3): hemligheterna ligger INTE längre i koden. Repot är
+// publikt, så en hårdkodad SHARED_SECRET här kunde läsas av vem som helst - och webhook-URL:en
+// finns i den publika sajten - vilket gjorde det möjligt att skriva falska rader i arken. Båda
+// värdena läses nu ur Script Properties (Projektinställningar -> Script Properties), precis som
+// GITHUB_PAT: SHARED_SECRET (= WEBHOOK_SHARED_SECRET i .env) och TAKE_SECRET (= TAKE_SECRET i
+// .env). Saknas en egenskap avvisas alla anrop av den typen (fail closed). De gamla värdena som
+// tidigare stod här finns kvar i git-historiken och är därför bytta.
 
 const TENNIS_SHEET_ID = "1Broiw-tUy4sCJxi5ftYA5o_0yNfo-C806gW0Xg0RYrU";
 const NBA_SHEET_ID = "1YuQwUC-8PrSOCl-IdrPCtJezb6mY1-fGJvxBWaOljJ8";
-const SHARED_SECRET = "McqK23DhyEJh69mcQnXB187M0nQ_2Pe1856GoFitL80";
-const TAKE_SECRET = "aiF6z8rxE_iwCoZFl8_EdnB8asxHEYsI";
 const TELEGRAM_CHAT_ID = "8661720490";
+
+function _prop(name) {
+  const v = PropertiesService.getScriptProperties().getProperty(name);
+  return v ? String(v) : null;
+}
 const GITHUB_REPO = "FatFockFrank888/bettmoto";
 
 // Kolumnordning i "Bets"-fliken (båda arken, identisk struktur):
 // A Tidsstämpel | B Match-ID | C Match | D Marknad | E Val | F Odds | G No-vig-sannolikhet |
 // H Modell-sannolikhet | I Edge % | J Insats (SEK) | K Status | L Vinst/Förlust (SEK) |
-// M Key factors | N Risk-flaggor | O Nyckel (intern, match_id|market|selection)
+// M Key factors | N Risk-flaggor | O Nyckel (intern, match_id|market|selection) |
+// P Linje | Q Bolag | R Spelbar till   (etapp 3 - tillagda SIST så att O/K/L och Stats-formlerna
+// inte flyttas)
 const KEY_COLUMN = 15; // O
+const BOOKMAKER_NAMES = {paf: "Paf", svenskaspel: "Svenska Spel", atg: "ATG"};
 
 function doPost(e) {
   try {
@@ -48,7 +59,8 @@ function doPost(e) {
     }
 
     if (body.action === "TAKE_BET") {
-      if (body.take_secret !== TAKE_SECRET) {
+      const takeSecret = _prop("TAKE_SECRET");
+      if (!takeSecret || body.take_secret !== takeSecret) {
         return _json({ok: false, error: "forbidden"});
       }
       _dispatchBetTaken(body.sport, body.match_id, body.market, body.selection);
@@ -58,7 +70,8 @@ function doPost(e) {
     // VIKTIGT (verifierat mot Google Apps Scripts egen dokumentation/issue-tracker): doPost(e)
     // exponerar INGA godtyckliga HTTP-headers - bara e.postData.contents och e.parameter (URL-
     // query-parametrar). Hemligheten måste därför skickas i JSON-kroppen, aldrig som header.
-    if (body.secret !== SHARED_SECRET) {
+    const sharedSecret = _prop("SHARED_SECRET");
+    if (!sharedSecret || body.secret !== sharedSecret) {
       return _json({ok: false, error: "forbidden"});
     }
 
@@ -145,6 +158,9 @@ function _appendNewBet(sheet, body) {
     body.odds, body.no_vig_prob, body.model_prob, body.edge_pct, body.stake_sek,
     "PENDING", "", (body.key_factors || []).join(" | "), (body.risk_flags || []).join(" | "),
     key,
+    body.line != null ? body.line : "",
+    BOOKMAKER_NAMES[body.bookmaker] || body.bookmaker || "",
+    body.min_odds != null ? body.min_odds : "",
   ]);
 }
 

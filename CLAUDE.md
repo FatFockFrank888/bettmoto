@@ -168,6 +168,33 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   körd). Sajtens "Ta spelet"-knapp (webbläsarens `fetch()`) påverkas INTE av detta och förblir
   nästan direkt via `repository_dispatch` (`bet-taken.yml`) - bara Telegram-kanalen är polling.
 
+## 9. ETAPP 3: ALLA MARKNADER + ALT-LINJER, ANALYS, BOKFÖRING, SKUGGSPEL (2026-11-30)
+- `kambi_odds.find_lines` läser ALLA linjer för h2h/spreads/totals (huvud + alt) - kriterier
+  verifierade live: tennis spreads "Game Handicap", totals "Total Games" (NBA se sektion 7). Devig
+  per bolag OCH linje; en betOffer med ett avstängt utfall (SUSPENDED, odds saknas - sett live på
+  en huvudlinje) hoppas över. NBA-alt-linjer publiceras först närmare matchstart.
+- Modeller: NBA `side_spread_probs`/`total_probs` (push-korrekt på heltalslinjer, kontinuitets-
+  korrigerat); tennis `src/models/tennis_lines.py` = EXAKT games-fördelning (DP), kalibrerad så att
+  matchvinsten = modellens blandade h2h-sannolikhet. Verifierat mot oberoende rekursion + MC.
+- `model_prob` är villkorad på ej push; "spelbar till" = 1.032 / model_prob.
+- `src/agents/bet_selector.py`: högst ETT spel per match och dimension (sida = h2h/spreads,
+  total = totals), högst edge vinner; alt-linjer bara om model_prob i [0.20, 0.80];
+  REJECT_ANOMALY på NÅGON huvudlinje -> inget riktigt spel i hela matchen (skärpt efter
+  live-torrkörning: NBA-modellen avvek 20-40 % från marknaden i flera matcher).
+- Skuggspel = bästa REJECT_LOW_EDGE med edge > 0 per dimension, status SHADOW, nominellt 100 kr,
+  graderas lokalt, aldrig Telegram/Sheets. Ej tagna förslag -> EXPIRED vid matchstart;
+  "Ta spelet" efter start avvisas.
+- Grader: spreads/totals (NBA slutpoäng inkl. OT; tennis games ur linescores, tiebreak-set = 7-6),
+  exakt på linjen -> VOID. Webhook-svar `{ok:false}` räknas nu som misslyckat (Apps Script svarar
+  alltid 200).
+- Sajt: flikar Spel/Analys/Bokföring/Skuggspel; analysserier (senaste 10 mot exakt linjen) är
+  BESKRIVANDE, används aldrig av modellen. Tennis match_name = "A – B" (ESPN:s event-namn är
+  turneringen).
+- **SÄKERHET**: `Code.gs` läser nu SHARED_SECRET/TAKE_SECRET ur Script Properties - de gamla
+  hårdkodade värdena ligger i den publika git-historiken och måste roteras
+  (`scripts/rotate_secrets.py`, ordning i SETUP.md). Sheets har nya kolumner P Linje, Q Bolag,
+  R Spelbar till.
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.

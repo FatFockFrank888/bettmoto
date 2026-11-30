@@ -1,44 +1,58 @@
-"""Kambis öppna oddsflöde - ny oddskälla som ERSÄTTER The Odds API (odds_fetcher.py) helt för
-h2h/spreads/totals. Beslutat 2026-11-30: användarens tre bokmakare (Paf, Svenska Spel, ATG) körs
-ALLA på Kambis plattform (verifierat mot oberoende branschkällor, inte gissat) - och The Odds API
-innehåller INGEN av dem (verifierat live: 25 bokmakare i ett riktigt NBA-svar, ingen av de tre).
-Det gamla odds_fetcher.py devoggade alltså mot bolag användaren faktiskt inte spelar hos.
+"""Kambis öppna oddsflöde - ENDA oddskällan (ersatte The Odds API helt 2026-11-30). Användarens tre
+bokmakare (Paf, Svenska Spel, ATG) körs ALLA på Kambis plattform (verifierat mot oberoende
+branschkällor) - The Odds API innehöll INGEN av dem (verifierat live).
 
 Ingen nyckel, inga krediter - samma öppna JSON-flöde som bolagens egna sajter använder. Bas-URL:er
-och "offering"-koder återanvända från användarens andra, redan fungerande projekt
-(propsbot/sources/kambi_public.py, propsbot/settings.json:kambi_offerings) - paf="paf",
-atg="atg", svenskaspel="svenskaspel".
+och "offering"-koder återanvända från användarens andra, redan fungerande projekt (propsbot):
+paf="paf", atg="atg", svenskaspel="svenskaspel".
 
-VERIFIERAT LIVE 2026-11-30 (riktiga svar mot paf, inget gissat):
-  - `listView/{sport}/all/all/all/matches.json` där {sport}="basketball" eller "tennis" - OBS:
-    "nba" hör INTE till URL:en (`basketball/nba/...` ger 404) - NBA-matcher identifieras istället
-    via path-strängen i svaret, exakt "Basketball / NBA".
-  - NBA h2h-kriteriet heter "Moneyline - Including Overtime" (betOfferType "Match", två utfall,
-    inga alternativa linjer - bara EN sådan betOffer per match).
-  - Tennis h2h-kriteriet heter "Match Odds" (betOfferType "Match").
-  - NBA spread/total ("Point Spread - Including Overtime" / "Total Points - Including Overtime")
-    förekommer i MÅNGA kopior per match, en per alternativ linje - bara den med taggen
-    "MAIN_LINE" i `tags` är huvudlinjen (resten är alt-lines och ska INTE användas). Moneyline
-    hade ingen sådan tagg (behövs inte - bara en betOffer finns).
-  - odds och line anges i tusendelar (2700 = 2.70 i decimalodds; -2500 = -2.5 poäng; 220500 =
-    220.5 poäng).
-  - Tennis-huvudtur (ATP/WTA) path-strängar inte ännu sedda live (lågsäsong/gap vid verifiering -
-    bara Challenger/ITF/UTR fanns) - filtreras generellt på "ATP"/"WTA" i path-strängen, inte en
-    hårdkodad exakt sträng, så det fungerar oavsett turneringsnivås exakta Kambi-namn.
+ETAPP 3 (2026-11-30): ALLA tre likvida huvudmarknader (h2h, spreads, totals) och ALLA linjer
+(huvudlinje + alternativa linjer) - inte bara h2h. Fortfarande ALDRIG player props eller udda
+sidomarknader (STEALTH-PROTOKOLL): bara de tre exakta kriterierna nedan läses, allt annat ignoreras.
 
-Devigging: en match kan finnas hos 1-3 av bolagen (aldrig gissat vilka) - multiplikativ devigging
-(math_utils.devig_multiplicative) görs ENDAST över de bolag som faktiskt har matchen, och
-best_price är det bästa priset bland just dem (aldrig ett pris från ett bolag som inte erbjuder
-matchen)."""
+VERIFIERAT LIVE 2026-11-30 (riktiga svar från paf/svenskaspel/atg, inget gissat):
+  - `listView/{sport}/all/all/all/matches.json`, {sport}="basketball"/"tennis" ("nba" hör INTE
+    till URL:en - NBA identifieras via path-strängen "Basketball / NBA").
+  - `betoffer/event/{id}.json` ger alla betOffers för matchen.
+  - Kriterier (criterion.englishLabel) per sport och marknad:
+        NBA    h2h "Moneyline - Including Overtime"   (betOfferType Match,      OT_ONE/OT_TWO)
+               spreads "Point Spread - Including Overtime" (Handicap,      OT_ONE/OT_TWO, line ±)
+               totals "Total Points - Including Overtime"  (Over/Under,    OT_OVER/OT_UNDER)
+        tennis h2h "Match Odds"                         (Match,           OT_ONE/OT_TWO)
+               spreads "Game Handicap"                  (Handicap,        OT_ONE/OT_TWO, line ±)
+               totals "Total Games"                     (Over/Under,      OT_OVER/OT_UNDER)
+    Tennis "Set Handicap", "Total Sets", "Total Games - Set 1", "Total games won by X" och NBA:s
+    eventuella övriga kriterier är sido-/specialmarknader och läses MEDVETET inte.
+  - En marknad med alternativa linjer förekommer som FLERA betOffers med SAMMA kriterium, en per
+    linje; exakt en är taggad "MAIN_LINE" (sett live: tennis "Game Handicap" 4 linjer, "Total
+    Games" 3 linjer). OBS: NBA-matcher > ~12 h bort hade vid verifieringen bara huvudlinjen
+    publicerad (1 betOffer per kriterium) - alt-linjerna publiceras närmare matchstart. Koden
+    läser därför ALLA betOffers med rätt kriterium, oavsett hur många som finns just då.
+  - odds och line i tusendelar (1900 = 1.90; -1500 = -1.5; 216500 = 216.5). Ett utfall kan ha
+    status != "OPEN" eller sakna odds (avstängd linje) - då hoppas HELA den betOffern över för
+    just det bolaget (ett halvt par kan inte deviggas).
+  - Spread-utfallens linjer är varandras motsats (-1500 / +1500); total-utfallen har samma linje.
+
+Devigging (CLAUDE.md): multiplikativ, per bolag OCH per linje (marginalen är bolags- och
+linjespecifik), därefter snitt av den deviggade sannolikheten över de bolag som har EXAKT samma
+linje. best_price = bästa priset bland just dem - aldrig ett pris från ett bolag som inte
+erbjuder linjen.
+
+Namnmatchning: Kambis lag/spelar-namn kopplas till anroparens (ESPN-baserade) namn med samma
+resolvrar som resten av motorn - NBA via entity_resolver.resolve_nba_team (alias + rapidfuzz),
+tennis via rapidfuzz >= 88 % (resolve_tennis_player mot just de två spelarna). Matchen måste
+dessutom starta inom MAX_START_DIFF av ESPN:s starttid (samma lagpar kan spelas två gånger inom
+listView-fönstret).
+"""
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 from urllib.parse import urlencode
 
-from src.utils.entity_resolver import normalize_name
+from src.utils.entity_resolver import normalize_name, resolve_nba_team, resolve_tennis_player
 from src.utils.math_utils import devig_multiplicative
 from src.utils.net_utils import FetchJson, http_get_json
 
@@ -50,16 +64,20 @@ BASES: tuple[str, ...] = (
 )
 OFFERINGS: tuple[str, ...] = ("paf", "svenskaspel", "atg")
 ALLOWED_MARKETS: tuple[str, ...] = ("h2h", "spreads", "totals")
+MAX_START_DIFF: timedelta = timedelta(hours=6)
 
 SportKey = Literal["nba", "atp", "wta"]
+Market = Literal["h2h", "spreads", "totals"]
+Side = Literal["a", "b", "over", "under"]
 
 _SPORT_PATH: dict[str, str] = {"nba": "basketball", "atp": "tennis", "wta": "tennis"}
 _LEAGUE_WORDS: dict[str, tuple[str, ...]] = {"nba": ("NBA",), "atp": ("ATP",), "wta": ("WTA",)}
-_H2H_LABEL: dict[str, str] = {"nba": "Moneyline - Including Overtime", "atp": "Match Odds", "wta": "Match Odds"}
-# Spread/total-kriterier är bara verifierade för NBA (tennis används inte av main.py idag, se
-# moduldocstring) - saknas en sport här innebär det att marknaden hoppas över, inte gissas.
-_SPREAD_LABEL: dict[str, str] = {"nba": "Point Spread - Including Overtime"}
-_TOTAL_LABEL: dict[str, str] = {"nba": "Total Points - Including Overtime"}
+CRITERIA: dict[str, dict[str, str]] = {
+    "nba": {"h2h": "Moneyline - Including Overtime", "spreads": "Point Spread - Including Overtime",
+            "totals": "Total Points - Including Overtime"},
+    "atp": {"h2h": "Match Odds", "spreads": "Game Handicap", "totals": "Total Games"},
+    "wta": {"h2h": "Match Odds", "spreads": "Game Handicap", "totals": "Total Games"},
+}
 
 
 def _get(offering: str, path: str, params: dict, fetch: FetchJson) -> Optional[dict]:
@@ -93,10 +111,9 @@ def _parse_start(raw: object) -> Optional[datetime]:
 def fetch_matches(
     sport: SportKey, fetch: FetchJson = http_get_json, offerings: tuple[str, ...] = OFFERINGS,
 ) -> dict[str, list[KambiMatch]]:
-    """{offering: [KambiMatch, ...]} - EN lista per bolag. Kambis event-id:n är INTE delade
-    mellan bolag även för samma verkliga match - namnmatchning (find_h2h_line) krävs för att
-    koppla ihop dem. Ett bolag som inte svarar ger en tom lista för just det bolaget, stoppar
-    inte de andra."""
+    """{offering: [KambiMatch, ...]} - EN lista per bolag. Kambis event-id:n delas INTE mellan
+    bolag ens för samma verkliga match - namnmatchning (find_lines) kopplar ihop dem. Ett bolag
+    som inte svarar ger en tom lista för just det bolaget, stoppar inte de andra."""
     sport_path = _SPORT_PATH[sport]
     words = _LEAGUE_WORDS[sport]
     out: dict[str, list[KambiMatch]] = {}
@@ -123,21 +140,34 @@ def fetch_matches(
     return out
 
 
-def _find_event(matches: list[KambiMatch], home_name: str, away_name: str) -> Optional[KambiMatch]:
-    target = {normalize_name(home_name), normalize_name(away_name)}
+# ------------------------------------------------------------------ namn -> sida
+def side_of(sport: SportKey, name: str, name_a: str, name_b: str) -> Optional[Literal["a", "b"]]:
+    """Vilken av anroparens två deltagare (a/b) är Kambis `name`? None om ingen säker träff."""
+    if sport == "nba":
+        abbr = resolve_nba_team(name)
+        if abbr is None:
+            return None
+        hits = [s for s, n in (("a", name_a), ("b", name_b)) if resolve_nba_team(n) == abbr]
+        return hits[0] if len(hits) == 1 else None   # type: ignore[return-value]
+    candidates = {normalize_name(name_a): "a", normalize_name(name_b): "b"}
+    if len(candidates) != 2:
+        return None
+    hit = resolve_tennis_player(name, candidates)
+    return hit[0] if hit else None   # type: ignore[return-value]
+
+
+def _find_event(
+    sport: SportKey, matches: list[KambiMatch], name_a: str, name_b: str, near_time: Optional[datetime],
+) -> Optional[KambiMatch]:
+    best: Optional[KambiMatch] = None
     for m in matches:
-        if {normalize_name(m.home), normalize_name(m.away)} == target:
-            return m
-    return None
-
-
-@dataclass(frozen=True)
-class DeviggedLine:
-    outcome_name: str
-    true_prob: float
-    best_price: float
-    best_bookmaker: str
-    n_bookmakers: int
+        if {side_of(sport, m.home, name_a, name_b), side_of(sport, m.away, name_a, name_b)} != {"a", "b"}:
+            continue
+        if near_time is not None and abs(m.start - near_time) > MAX_START_DIFF:
+            continue
+        if best is None or (near_time is not None and abs(m.start - near_time) < abs(best.start - near_time)):
+            best = m
+    return best
 
 
 def _fetch_betoffers(offering: str, event_id: int, fetch: FetchJson) -> list[dict]:
@@ -148,73 +178,134 @@ def _fetch_betoffers(offering: str, event_id: int, fetch: FetchJson) -> list[dic
     return offers if isinstance(offers, list) else []
 
 
-def _extract_outcomes(offers: list[dict], label: str, require_main_line: bool) -> Optional[list[dict]]:
-    """Den ENA betOffer vars kriterium matchar `label`. Om `require_main_line` (spread/total, som
-    har flera alternativa linjer) väljs ENDAST den taggad "MAIN_LINE" - annars (h2h, bara en
-    betOffer finns) tas den direkt. None om ingen/flera kandidater hittas (gissar aldrig vilken)."""
-    candidates = []
-    for bo in offers:
-        if not isinstance(bo, dict):
-            continue
-        crit = bo.get("criterion") or {}
-        if (crit.get("englishLabel") or crit.get("label")) != label:
-            continue
-        if require_main_line and "MAIN_LINE" not in (bo.get("tags") or []):
-            continue
-        candidates.append(bo)
-    if len(candidates) != 1:
+# --------------------------------------------------------------- tolka en betOffer
+@dataclass(frozen=True)
+class _ParsedOffer:
+    market: Market
+    is_main_line: bool
+    # två (side, line, price) - line är None för h2h, sett från just den sidan för spreads
+    outcomes: tuple[tuple[str, Optional[float], float], tuple[str, Optional[float], float]]
+
+
+def _parse_offer(
+    bo: dict, market: Market, sport: SportKey, name_a: str, name_b: str,
+) -> Optional[_ParsedOffer]:
+    """En betOffer -> två validerade utfall, eller None (hoppas över, gissas aldrig) om något är
+    avstängt, saknar odds, har fel antal utfall, motsägelsefulla linjer eller okänd deltagare."""
+    if bo.get("suspended") or bo.get("closed"):
         return None
-    outcomes = candidates[0].get("outcomes")
-    return outcomes if isinstance(outcomes, list) else None
+    outcomes = bo.get("outcomes")
+    if not isinstance(outcomes, list) or len(outcomes) != 2:
+        return None
+    parsed: list[tuple[str, Optional[float], float]] = []
+    for o in outcomes:
+        if not isinstance(o, dict):
+            return None
+        if o.get("status", "OPEN") != "OPEN":
+            return None
+        raw_odds = o.get("odds")
+        if not isinstance(raw_odds, (int, float)) or isinstance(raw_odds, bool) or raw_odds <= 1000:
+            return None
+        price = float(raw_odds) / 1000.0
+        otype = o.get("type")
+        raw_line = o.get("line")
+        line = float(raw_line) / 1000.0 if isinstance(raw_line, (int, float)) and not isinstance(raw_line, bool) else None
+        if market == "totals":
+            side = {"OT_OVER": "over", "OT_UNDER": "under"}.get(otype or "")
+            if side is None or line is None:
+                return None
+        else:
+            name = o.get("participant") or o.get("englishLabel") or o.get("label")
+            side = side_of(sport, name, name_a, name_b) if isinstance(name, str) else None
+            if side is None:
+                return None
+            if market == "spreads" and line is None:
+                return None
+            if market == "h2h":
+                line = None
+        parsed.append((side, line, price))
+    (s1, l1, _), (s2, l2, _) = parsed
+    if s1 == s2:
+        return None
+    if market == "spreads" and abs(l1 + l2) > 1e-9:          # type: ignore[operator]
+        return None
+    if market == "totals" and abs(l1 - l2) > 1e-9:           # type: ignore[operator]
+        return None
+    return _ParsedOffer(market=market, is_main_line=(market == "h2h" or "MAIN_LINE" in (bo.get("tags") or [])),
+                        outcomes=(parsed[0], parsed[1]))
 
 
-def _devig_outcomes(per_offering_outcomes: list[tuple[str, list[dict]]]) -> list[DeviggedLine]:
-    """per_offering_outcomes: [(offering, outcomes), ...] - samma utfallsordning förväntas INTE;
-    matchas på outcome-namn. Deviggar varje bolags EGNA marknad separat (korrekt, eftersom
-    marginalen är bolagsspecifik), medelvärdesbildar sedan devigged-sannolikheten per utfallsnamn
-    över de bolag som hade den, och surfacar bästa pris bland just dem."""
-    groups: dict[str, list[tuple[float, float, str]]] = {}
-    for offering, outcomes in per_offering_outcomes:
-        try:
-            prices = [float(o["odds"]) / 1000.0 for o in outcomes]
-        except (KeyError, TypeError, ValueError):
-            log.warning("Kambi (%s): ogiltigt/saknat odds-fält i en marknad - hoppar över bolaget för denna match.", offering)
-            continue
-        if len(prices) < 2 or any(p <= 1.0 for p in prices):
-            continue
-        true_probs = devig_multiplicative(prices)
-        for outcome, price, p_true in zip(outcomes, prices, true_probs):
-            name = outcome.get("participant") or outcome.get("englishLabel") or outcome.get("label")
-            if not name:
-                continue
-            groups.setdefault(name, []).append((price, p_true, offering))
-    out = []
-    for name, entries in groups.items():
-        avg_true_prob = sum(p for _, p, _ in entries) / len(entries)
-        best_price, _, best_bm = max(entries, key=lambda t: t[0])
-        out.append(DeviggedLine(outcome_name=name, true_prob=avg_true_prob, best_price=best_price,
-                                best_bookmaker=best_bm, n_bookmakers=len(entries)))
-    return out
+@dataclass(frozen=True)
+class MarketLine:
+    """Ett spelbart utfall på en specifik linje, deviggat över de bolag som har EXAKT den linjen."""
+    market: Market
+    side: Side                       # "a"/"b" (h2h/spreads) eller "over"/"under" (totals)
+    line: Optional[float]            # h2h: None; spreads: handikapp sett från `side`; totals: totalen
+    true_prob: float                 # snitt av per-bolag-deviggad sannolikhet
+    best_price: float
+    best_bookmaker: str
+    n_bookmakers: int
+    is_main_line: bool               # någon av bolagen taggar linjen MAIN_LINE (h2h: alltid True)
+    prices: tuple[tuple[str, float], ...]   # ((bolag, pris), ...) för analysvyn
 
 
-def find_h2h_line(
-    matches_by_offering: dict[str, list[KambiMatch]], home_name: str, away_name: str,
-    sport: SportKey, fetch: FetchJson = http_get_json,
-) -> Optional[list[DeviggedLine]]:
-    """Hittar matchen (namnmatchning) hos VARJE bolag som har den, hämtar h2h-odds, deviggar
-    över just de bolagen. None om INGET av de tre bolagen har matchen - hoppas över, gissar
-    aldrig ett pris mot ett bolag som inte erbjuder spelet."""
-    label = _H2H_LABEL[sport]
-    per_offering: list[tuple[str, list[dict]]] = []
+def _line_key(line: Optional[float]) -> Optional[int]:
+    return None if line is None else round(line * 1000)
+
+
+def find_lines(
+    matches_by_offering: dict[str, list[KambiMatch]], name_a: str, name_b: str, sport: SportKey,
+    fetch: FetchJson = http_get_json, near_time: Optional[datetime] = None,
+    markets: tuple[str, ...] = ALLOWED_MARKETS,
+) -> Optional[list[MarketLine]]:
+    """ALLA linjer för h2h/spreads/totals för matchen name_a vs name_b (a/b = anroparens ordning,
+    för NBA hemma/borta, för tennis spelare A/B). None om INGET av bolagen har matchen."""
+    criteria = CRITERIA[sport]
+    label_to_market = {criteria[m]: m for m in markets if m in criteria}
+    # (market, side, line_key) -> {bolag: (pris, deviggad p, main)}
+    groups: dict[tuple[str, str, Optional[int]], dict[str, tuple[float, float, bool]]] = {}
+    found_any = False
     for offering, matches in matches_by_offering.items():
-        ev = _find_event(matches, home_name, away_name)
+        ev = _find_event(sport, matches, name_a, name_b, near_time)
         if ev is None:
             continue
-        offers = _fetch_betoffers(offering, ev.event_id, fetch)
-        outcomes = _extract_outcomes(offers, label, require_main_line=False)
-        if outcomes:
-            per_offering.append((offering, outcomes))
-    if not per_offering:
+        found_any = True
+        seen_here: set[tuple[str, str, Optional[int]]] = set()
+        duplicates: set[tuple[str, str, Optional[int]]] = set()
+        per_bm: dict[tuple[str, str, Optional[int]], tuple[float, float, bool]] = {}
+        for bo in _fetch_betoffers(offering, ev.event_id, fetch):
+            if not isinstance(bo, dict):
+                continue
+            crit = bo.get("criterion") or {}
+            market = label_to_market.get(crit.get("englishLabel") or crit.get("label") or "")
+            if market is None:
+                continue
+            parsed = _parse_offer(bo, market, sport, name_a, name_b)   # type: ignore[arg-type]
+            if parsed is None:
+                continue
+            probs = devig_multiplicative([parsed.outcomes[0][2], parsed.outcomes[1][2]])
+            for (side, line, price), p_true in zip(parsed.outcomes, probs):
+                key = (market, side, _line_key(line))
+                if key in seen_here:
+                    duplicates.add(key)
+                seen_here.add(key)
+                per_bm[key] = (price, p_true, parsed.is_main_line)
+        for key, val in per_bm.items():
+            if key in duplicates:
+                # Samma linje två gånger hos samma bolag - vi vet inte vilken som gäller: hoppa över.
+                log.warning("Kambi (%s): dubbel betOffer för %s - hoppar över den linjen.", offering, key)
+                continue
+            groups.setdefault(key, {})[offering] = val
+    if not found_any:
         return None
-    lines = _devig_outcomes(per_offering)
-    return lines or None
+    out: list[MarketLine] = []
+    for (market, side, lk), per in groups.items():
+        best_bm, (best_price, _, _) = max(per.items(), key=lambda kv: kv[1][0])
+        out.append(MarketLine(
+            market=market, side=side, line=None if lk is None else lk / 1000.0,   # type: ignore[arg-type]
+            true_prob=sum(v[1] for v in per.values()) / len(per), best_price=best_price,
+            best_bookmaker=best_bm, n_bookmakers=len(per), is_main_line=any(v[2] for v in per.values()),
+            prices=tuple(sorted((bm, v[0]) for bm, v in per.items())),
+        ))
+    out.sort(key=lambda m: (ALLOWED_MARKETS.index(m.market), m.side, m.line if m.line is not None else 0.0))
+    return out

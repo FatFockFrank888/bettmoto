@@ -22,16 +22,80 @@ from src.utils.net_utils import FetchJson, http_get_json
 
 log = logging.getLogger(__name__)
 
-# PENDING överst (det man vill se först), sedan nyast avgjorda.
-_STATUS_ORDER: dict[str, int] = {"PENDING": 0, "WON": 1, "LOST": 2, "VOID": 3}
+# Förslag och öppna spel överst (det man vill se först), sedan avgjorda.
+_STATUS_ORDER: dict[str, int] = {"SUGGESTED": 0, "PENDING": 1, "WON": 2, "LOST": 3, "VOID": 4}
+SETTLED: tuple[str, ...] = ("WON", "LOST", "VOID")
+# ESPN:s landsflaggor tar IOC-koden direkt (verifierat 2026-11-30: 200 OK för de 60 vanligaste
+# IOC-koderna i Sackmanns spelarfiler, t.ex. ger/sui - ingen IOC->ISO-översättning behövs).
+FLAG_URL = "https://a.espncdn.com/i/teamlogos/countries/500/{ioc}.png"
+CALIBRATION_BINS: tuple[tuple[float, float], ...] = ((0.0, 0.4), (0.4, 0.5), (0.5, 0.6), (0.6, 0.7), (0.7, 1.01))
+
+
+def _loads(raw: Optional[str], default: Any) -> Any:
+    try:
+        return json.loads(raw) if raw else default
+    except (TypeError, ValueError):
+        return default
 
 
 def _bet_to_json(row: dict[str, Any]) -> dict[str, Any]:
+    analysis = _loads(row.get("analysis_json"), {})
+    for p in analysis.get("participants") or []:
+        if p.get("ioc") and not p.get("flag"):
+            p["flag"] = FLAG_URL.format(ioc=str(p["ioc"]).lower())
     return {
         "match_id": row["match_id"], "match": row["match_name"], "market": row["market"],
         "selection": row["selection"], "odds": row["odds"], "model_prob": row["model_prob"],
-        "edge_pct": row["edge_pct"], "stake_sek": row["stake_sek"], "status": row["status"],
-        "profit_sek": row.get("profit_sek"), "created_at": row["created_at"],
+        "no_vig_prob": row["no_vig_prob"], "edge_pct": row["edge_pct"], "stake_sek": row["stake_sek"],
+        "status": row["status"], "profit_sek": row.get("profit_sek"), "created_at": row["created_at"],
+        "line": row.get("line"), "pick": row.get("pick"), "bookmaker": row.get("bookmaker"),
+        "min_odds": row.get("min_odds"), "p_push": row.get("p_push") or 0.0,
+        "start_time": row.get("start_time"), "is_shadow": bool(row.get("is_shadow")),
+        "key_factors": _loads(row.get("key_factors_json"), []),
+        "risk_flags": _loads(row.get("risk_flags_json"), []),
+        "analysis": analysis,
+    }
+
+
+def ledger(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Bokföring ur avgjorda spel (WON/LOST/VOID): totalt, per marknad, resultatkurva och
+    kalibrering (modellens sannolikhet mot faktisk träffprocent). VOID räknas som satsat 0 -
+    insatsen kom tillbaka - och ingår inte i träffprocenten."""
+    settled = sorted((r for r in rows if r["status"] in SETTLED), key=lambda r: (r.get("start_time") or "", r["created_at"]))
+
+    def summarize(subset: list[dict[str, Any]]) -> dict[str, Any]:
+        decided = [r for r in subset if r["status"] in ("WON", "LOST")]
+        staked = sum(r["stake_sek"] for r in decided)
+        profit = sum(r.get("profit_sek") or 0.0 for r in subset)
+        won = sum(1 for r in decided if r["status"] == "WON")
+        return {
+            "n": len(subset), "won": won, "lost": len(decided) - won,
+            "void": sum(1 for r in subset if r["status"] == "VOID"),
+            "staked_sek": staked, "profit_sek": profit,
+            "roi_pct": (profit / staked * 100.0) if staked else None,
+            "hit_rate_pct": (won / len(decided) * 100.0) if decided else None,
+            "avg_odds": (sum(r["odds"] for r in decided) / len(decided)) if decided else None,
+            "avg_edge_pct": (sum(r["edge_pct"] for r in decided) / len(decided)) if decided else None,
+            "expected_hit_pct": (sum(r["model_prob"] for r in decided) / len(decided) * 100.0) if decided else None,
+        }
+
+    curve, running = [], 0.0
+    for r in settled:
+        running += r.get("profit_sek") or 0.0
+        curve.append({"t": r.get("start_time") or r["created_at"], "profit_sek": round(running, 2),
+                      "label": r["selection"]})
+    calibration = []
+    decided = [r for r in settled if r["status"] in ("WON", "LOST")]
+    for lo, hi in CALIBRATION_BINS:
+        b = [r for r in decided if lo <= r["model_prob"] < hi]
+        if b:
+            calibration.append({"bin": f"{int(lo * 100)}-{min(100, int(hi * 100))} %", "n": len(b),
+                                "model_pct": sum(r["model_prob"] for r in b) / len(b) * 100.0,
+                                "actual_pct": sum(1 for r in b if r["status"] == "WON") / len(b) * 100.0})
+    return {
+        "total": summarize(settled),
+        "by_market": {m: summarize([r for r in settled if r["market"] == m]) for m in ("h2h", "spreads", "totals")},
+        "curve": curve, "calibration": calibration,
     }
 
 
@@ -44,12 +108,18 @@ def _live_to_json(s: ef.LiveScore) -> dict[str, Any]:
 
 
 def _sport_payload(db: DatabaseManager, sport: str, live_scores: list[ef.LiveScore], now: datetime) -> dict[str, Any]:
-    bets = db.get_recent_analyzed_matches(sport=sport, limit=100)
-    bets.sort(key=lambda r: (_STATUS_ORDER.get(r["status"], 9), r["created_at"]))
+    rows = db.get_recent_analyzed_matches(sport=sport, limit=1000)
+    real = [r for r in rows if not r.get("is_shadow") and r["status"] != "EXPIRED"]
+    shadow = [r for r in rows if r.get("is_shadow")]
+    real.sort(key=lambda r: (_STATUS_ORDER.get(r["status"], 9), r.get("start_time") or "", r["created_at"]))
+    shadow.sort(key=lambda r: (0 if r["status"] == "SHADOW" else 1, r.get("start_time") or "", r["created_at"]))
     return {
         "generated_at": now.isoformat(),
         "live": [_live_to_json(s) for s in live_scores],
-        "bets": [_bet_to_json(r) for r in bets],
+        "bets": [_bet_to_json(r) for r in real[:300]],
+        "shadow": [_bet_to_json(r) for r in shadow[:300]],
+        "ledger": ledger(real),
+        "shadow_ledger": ledger(shadow),
     }
 
 

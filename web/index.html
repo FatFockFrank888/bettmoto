@@ -5,206 +5,472 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>BettMoto</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
 :root {
-  --bg: #0b0f14;
-  --panel: #121820;
-  --panel-2: #161e28;
-  --border: #232d3a;
-  --text: #e7edf5;
-  --text-dim: #8b98a9;
-  --accent: #35d08a;
-  --accent-dim: #1f7a52;
-  --red: #e2566b;
-  --blue: #4f8cff;
-  --gold: #e0b84b;
+  --bg: #0a0e13; --panel: #11171f; --panel-2: #151d27; --panel-3: #1a2430;
+  --border: #222c39; --border-2: #2c3848;
+  --text: #e8eef6; --text-dim: #8a97a8; --text-faint: #5d6a7b;
+  --accent: #35d08a; --accent-soft: rgba(53,208,138,.13);
+  --red: #e5596e; --red-soft: rgba(229,89,110,.13);
+  --blue: #5b93ff; --blue-soft: rgba(91,147,255,.14);
+  --gold: #e3bb4f; --gold-soft: rgba(227,187,79,.14);
   --radius: 14px;
 }
 * { box-sizing: border-box; }
-body {
-  margin: 0; background: var(--bg); color: var(--text);
-  font-family: 'Inter', system-ui, sans-serif;
-  min-height: 100vh;
-}
-header {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 18px 28px; border-bottom: 1px solid var(--border);
-  position: sticky; top: 0; background: rgba(11,15,20,0.92); backdrop-filter: blur(8px); z-index: 10;
-}
-.logo { font-family: 'Barlow Condensed', sans-serif; font-weight: 700; font-size: 26px; letter-spacing: 0.5px; }
+body { margin: 0; background: radial-gradient(1200px 600px at 80% -10%, #12202b 0%, var(--bg) 55%); color: var(--text);
+  font-family: 'Inter', system-ui, sans-serif; min-height: 100vh; font-size: 14px; }
+.num { font-family: 'Barlow Condensed', sans-serif; font-variant-numeric: tabular-nums; letter-spacing: .2px; }
+header { position: sticky; top: 0; z-index: 20; background: rgba(10,14,19,.9); backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border); }
+.bar { max-width: 1320px; margin: 0 auto; display: flex; align-items: center; gap: 22px; padding: 14px 28px; }
+.logo { font-family: 'Barlow Condensed', sans-serif; font-weight: 700; font-size: 27px; letter-spacing: .5px; }
 .logo span { color: var(--accent); }
-nav.sports { display: flex; gap: 6px; background: var(--panel); border-radius: 999px; padding: 4px; }
-nav.sports button {
-  border: none; background: transparent; color: var(--text-dim); font-weight: 600; font-size: 14px;
-  padding: 8px 20px; border-radius: 999px; cursor: pointer; transition: all .15s;
-}
-nav.sports button.active { background: var(--accent); color: #06130c; }
+.pill { display: flex; gap: 4px; background: var(--panel); border: 1px solid var(--border); border-radius: 999px; padding: 4px; }
+.pill button { border: none; background: transparent; color: var(--text-dim); font: 600 13px 'Inter', sans-serif;
+  padding: 7px 18px; border-radius: 999px; cursor: pointer; transition: all .15s; }
+.pill button:hover { color: var(--text); }
+.pill button.active { background: var(--accent); color: #05130b; }
+nav.tabs { max-width: 1320px; margin: 0 auto; display: flex; gap: 2px; padding: 0 22px; overflow-x: auto; }
+nav.tabs button { border: none; background: none; color: var(--text-dim); font: 600 13.5px 'Inter', sans-serif;
+  padding: 11px 14px; border-bottom: 2px solid transparent; cursor: pointer; white-space: nowrap; }
+nav.tabs button.active { color: var(--text); border-bottom-color: var(--accent); }
+nav.tabs .count { font-size: 11px; color: var(--text-faint); margin-left: 5px; }
+.spacer { flex: 1; }
 .updated { font-size: 12px; color: var(--text-dim); }
-main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 60px; }
-.grid { display: grid; grid-template-columns: 1.1fr 1fr; gap: 22px; align-items: start; }
-@media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
-.section-title {
-  font-family: 'Barlow Condensed', sans-serif; font-weight: 700; font-size: 18px; letter-spacing: 0.5px;
-  text-transform: uppercase; color: var(--text-dim); margin: 0 0 12px 2px;
-}
-.cards { display: flex; flex-direction: column; gap: 12px; }
-.card {
-  background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px;
-}
-.live-card { position: relative; overflow: hidden; }
-.live-card.is-live::before {
-  content: "LIVE"; position: absolute; top: 12px; right: 14px; font-size: 10px; font-weight: 700;
-  letter-spacing: 1px; color: var(--accent); background: rgba(53,208,138,0.12); padding: 3px 8px; border-radius: 6px;
-}
-.matchup { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.team { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
-.team img { width: 28px; height: 28px; object-fit: contain; flex-shrink: 0; }
-.team-name { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.score { font-family: 'Barlow Condensed', sans-serif; font-size: 26px; font-weight: 700; min-width: 34px; text-align: right; }
-.clock { text-align: center; font-size: 12px; color: var(--text-dim); margin-top: 6px; }
-.bet { padding: 14px 16px; }
-.bet-top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
-.bet-match { font-weight: 600; font-size: 14px; }
-.bet-sel { color: var(--text-dim); font-size: 13px; margin-top: 2px; }
-.bet-meta { display: flex; gap: 16px; margin-top: 10px; font-size: 13px; color: var(--text-dim); }
-.bet-meta b { color: var(--text); font-weight: 600; }
-.badge { font-size: 11px; font-weight: 700; letter-spacing: 0.5px; padding: 3px 9px; border-radius: 999px; }
-.badge-PENDING { background: rgba(224,184,75,0.15); color: var(--gold); }
-.badge-SUGGESTED { background: rgba(79,140,255,0.15); color: var(--blue); }
-.badge-WON { background: rgba(53,208,138,0.15); color: var(--accent); }
-.badge-LOST { background: rgba(226,86,107,0.15); color: var(--red); }
-.badge-VOID { background: rgba(139,152,169,0.15); color: var(--text-dim); }
-.empty { color: var(--text-dim); font-size: 13px; padding: 20px; text-align: center; }
-.take-btn {
-  margin-top: 10px; width: 100%; padding: 9px; border: none; border-radius: 8px;
-  background: var(--accent); color: #06130c; font-weight: 700; font-size: 13px; cursor: pointer;
-}
-.take-btn:disabled { background: var(--border); color: var(--text-dim); cursor: default; }
+main { max-width: 1320px; margin: 0 auto; padding: 24px 28px 70px; }
+.view { display: none; } .view.active { display: block; }
+.grid2 { display: grid; grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr); gap: 22px; align-items: start; }
+@media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } .bar { flex-wrap: wrap; gap: 12px; padding: 12px 16px; } main { padding: 18px 14px 60px; } }
+h2.sec { font-family: 'Barlow Condensed', sans-serif; font-weight: 700; font-size: 17px; letter-spacing: .8px;
+  text-transform: uppercase; color: var(--text-dim); margin: 0 0 12px 2px; display: flex; align-items: center; gap: 8px; }
+h2.sec .n { color: var(--text-faint); font-size: 14px; }
+.stack { display: flex; flex-direction: column; gap: 12px; }
+.card { background: linear-gradient(180deg, var(--panel-2), var(--panel)); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 16px 18px; }
+.empty { color: var(--text-dim); font-size: 13px; padding: 26px; text-align: center; border: 1px dashed var(--border);
+  border-radius: var(--radius); }
+.crest { width: 28px; height: 28px; object-fit: contain; flex-shrink: 0; }
+.flag { width: 24px; height: 16px; object-fit: cover; border-radius: 3px; flex-shrink: 0; box-shadow: 0 0 0 1px rgba(255,255,255,.08); }
+.ph { width: 28px; height: 28px; border-radius: 50%; background: var(--panel-3); display: inline-flex; align-items: center;
+  justify-content: center; font: 700 11px 'Inter'; color: var(--text-dim); flex-shrink: 0; }
+/* livescore */
+.live { position: relative; }
+.live.is-live { border-color: rgba(53,208,138,.35); }
+.live-h { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.live-h .clock { margin: 0; }
+.live .tag { font: 700 10px 'Inter'; letter-spacing: 1px; padding: 3px 8px; border-radius: 6px; }
+.tag-live { color: var(--accent); background: var(--accent-soft); }
+.tag-live::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
+  margin-right: 5px; vertical-align: 1px; animation: pulse 1.4s infinite; }
+@keyframes pulse { 50% { opacity: .25; } }
+.tag-post { color: var(--text-dim); background: var(--panel-3); }
+.tag-pre { color: var(--blue); background: var(--blue-soft); }
+.row { display: flex; align-items: center; gap: 10px; }
+.row + .row { margin-top: 8px; }
+.tname { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.score { font-size: 28px; font-weight: 700; min-width: 40px; text-align: right; }
+.clock { margin-top: 8px; font-size: 12px; color: var(--text-dim); }
+.mybet { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: var(--panel-3); display: flex;
+  justify-content: space-between; align-items: center; gap: 10px; font-size: 12.5px; }
+.mybet b { font-weight: 600; }
+.track { font-weight: 700; }
+.track.up { color: var(--accent); } .track.down { color: var(--red); } .track.flat { color: var(--gold); }
+/* spelkort */
+.bet-top { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.bet-match { font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.bet-sel { font-family: 'Barlow Condensed', sans-serif; font-size: 22px; font-weight: 700; margin-top: 4px; }
+.mk { font: 600 11px 'Inter'; letter-spacing: .6px; text-transform: uppercase; color: var(--text-faint); }
+.meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 10px; margin-top: 12px; }
+.meta div { background: var(--panel-3); border-radius: 9px; padding: 8px 10px; }
+.meta label { display: block; font-size: 10.5px; color: var(--text-faint); text-transform: uppercase; letter-spacing: .6px; }
+.meta span { font-family: 'Barlow Condensed', sans-serif; font-size: 19px; font-weight: 700; }
+.badge { font: 700 10.5px 'Inter'; letter-spacing: .6px; padding: 4px 9px; border-radius: 999px; white-space: nowrap; }
+.b-SUGGESTED { background: var(--blue-soft); color: var(--blue); }
+.b-PENDING { background: var(--gold-soft); color: var(--gold); }
+.b-WON { background: var(--accent-soft); color: var(--accent); }
+.b-LOST { background: var(--red-soft); color: var(--red); }
+.b-VOID, .b-SHADOW { background: var(--panel-3); color: var(--text-dim); }
+.take { margin-top: 12px; width: 100%; padding: 10px; border: none; border-radius: 10px; background: var(--accent);
+  color: #05130b; font: 700 13.5px 'Inter'; cursor: pointer; transition: filter .15s; }
+.take:hover { filter: brightness(1.08); }
+.take:disabled { background: var(--border); color: var(--text-dim); cursor: default; }
+.sub { font-size: 12px; color: var(--text-dim); margin-top: 3px; }
+/* analys */
+.an { padding: 0; overflow: hidden; }
+.an-head { padding: 16px 20px; display: flex; justify-content: space-between; gap: 16px; align-items: center;
+  border-bottom: 1px solid var(--border); background: linear-gradient(90deg, rgba(53,208,138,.06), transparent 60%); }
+.vs { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; flex-wrap: wrap; }
+.vs .x { color: var(--text-faint); font-size: 12px; }
+.an-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); }
+.an-body > div { padding: 16px 20px; }
+.an-body > div + div { border-left: 1px solid var(--border); }
+@media (max-width: 900px) { .an-body { grid-template-columns: 1fr; } .an-body > div + div { border-left: none; border-top: 1px solid var(--border); } }
+.probs { margin-top: 14px; }
+.prob { display: grid; grid-template-columns: 78px 1fr 52px; gap: 10px; align-items: center; font-size: 12px; color: var(--text-dim); }
+.prob + .prob { margin-top: 7px; }
+.ptrack { height: 8px; background: var(--panel-3); border-radius: 6px; overflow: hidden; }
+.pfill { height: 100%; border-radius: 6px; }
+.prob b { text-align: right; color: var(--text); font-family: 'Barlow Condensed', sans-serif; font-size: 15px; }
+ul.facts { list-style: none; padding: 0; margin: 14px 0 0; display: flex; flex-direction: column; gap: 6px; }
+ul.facts li { font-size: 12.5px; padding: 7px 10px; border-radius: 8px; background: var(--panel-3); }
+ul.facts li.risk { background: var(--gold-soft); color: #f1d68c; }
+.series + .series { margin-top: 18px; }
+.series-h { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+.series-h .t { font-weight: 600; font-size: 13px; }
+.hits { font-family: 'Barlow Condensed', sans-serif; font-size: 17px; font-weight: 700; }
+.chart { position: relative; height: 120px; display: flex; align-items: stretch; gap: 5px; padding: 0 2px; }
+.col { flex: 1; position: relative; min-width: 0; }
+.col .b { position: absolute; left: 0; right: 0; border-radius: 3px; }
+.col .b.hit { background: var(--accent); } .col .b.miss { background: var(--red); } .col .b.push { background: var(--gold); }
+.col:hover .b { filter: brightness(1.2); }
+.col .tip { display: none; position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); margin-bottom: 4px; z-index: 5;
+  background: #000; color: #fff; font-size: 11px; padding: 4px 7px; border-radius: 6px; white-space: nowrap; }
+.col:hover .tip { display: block; }
+.refline { position: absolute; left: 0; right: 0; border-top: 1.5px dashed rgba(232,238,246,.55); pointer-events: none; }
+.refline span { position: absolute; right: 0; top: -17px; font-size: 10.5px; color: var(--text-dim); background: var(--panel); padding: 0 4px; }
+.zeroline { position: absolute; left: 0; right: 0; border-top: 1px solid var(--border-2); pointer-events: none; }
+.labels { display: flex; gap: 5px; padding: 4px 2px 0; }
+.labels span { flex: 1; min-width: 0; font-size: 9.5px; color: var(--text-faint); text-align: center; overflow: hidden; white-space: nowrap; text-overflow: clip; }
+.note { font-size: 11.5px; color: var(--text-faint); margin-top: 12px; line-height: 1.45; }
+/* bokföring */
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 22px; }
+.kpi label { font-size: 11px; color: var(--text-faint); text-transform: uppercase; letter-spacing: .7px; }
+.kpi .v { font-family: 'Barlow Condensed', sans-serif; font-size: 32px; font-weight: 700; margin-top: 2px; }
+.kpi .s { font-size: 12px; color: var(--text-dim); }
+.pos { color: var(--accent); } .neg { color: var(--red); }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th { text-align: left; font: 600 11px 'Inter'; color: var(--text-faint); text-transform: uppercase; letter-spacing: .6px;
+  padding: 8px 10px; border-bottom: 1px solid var(--border); }
+td { padding: 9px 10px; border-bottom: 1px solid var(--border); }
+td.r, th.r { text-align: right; }
+tr:last-child td { border-bottom: none; }
+.tablewrap { overflow-x: auto; }
+.curve svg { width: 100%; height: 190px; display: block; }
+.calib { display: flex; flex-direction: column; gap: 10px; }
+.cal { display: grid; grid-template-columns: 70px 1fr 90px; gap: 10px; align-items: center; font-size: 12px; color: var(--text-dim); }
+.cal .bars { position: relative; height: 18px; background: var(--panel-3); border-radius: 5px; }
+.cal .m { position: absolute; top: 0; bottom: 0; left: 0; border-radius: 5px; background: rgba(91,147,255,.35); }
+.cal .a { position: absolute; top: 5px; height: 8px; left: 0; border-radius: 4px; background: var(--accent); }
+.legend { display: flex; gap: 14px; font-size: 11.5px; color: var(--text-dim); margin-bottom: 10px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+.mt { margin-top: 22px; }
 </style>
 </head>
 <body>
 <header>
-  <div class="logo">Bett<span>Moto</span></div>
-  <nav class="sports">
-    <button data-sport="nba" class="active">NBA</button>
-    <button data-sport="tennis">Tennis</button>
+  <div class="bar">
+    <div class="logo">Bett<span>Moto</span></div>
+    <div class="pill" id="sport-pill">
+      <button data-sport="nba" class="active">NBA</button>
+      <button data-sport="tennis">Tennis</button>
+    </div>
+    <div class="spacer"></div>
+    <div class="updated" id="updated"></div>
+  </div>
+  <nav class="tabs" id="tabs">
+    <button data-view="spel" class="active">Spel<span class="count" id="c-spel"></span></button>
+    <button data-view="analys">Analys<span class="count" id="c-analys"></span></button>
+    <button data-view="bokforing">Bokföring</button>
+    <button data-view="skugga">Skuggspel<span class="count" id="c-skugga"></span></button>
   </nav>
-  <div class="updated" id="updated"></div>
 </header>
 <main>
-  <div class="grid">
-    <div>
-      <div class="section-title">Livescore</div>
-      <div class="cards" id="live-cards"><div class="empty">Laddar…</div></div>
+  <section class="view active" id="v-spel">
+    <div class="grid2">
+      <div><h2 class="sec">Livescore</h2><div class="stack" id="live"></div></div>
+      <div>
+        <h2 class="sec">Förslag <span class="n" id="n-sugg"></span></h2><div class="stack" id="sugg"></div>
+        <h2 class="sec mt">Mina öppna spel <span class="n" id="n-open"></span></h2><div class="stack" id="open"></div>
+      </div>
     </div>
-    <div>
-      <div class="section-title">Spel</div>
-      <div class="cards" id="bet-cards"><div class="empty">Laddar…</div></div>
-    </div>
-  </div>
+  </section>
+  <section class="view" id="v-analys"><div class="stack" id="analys"></div></section>
+  <section class="view" id="v-bokforing"><div id="bokforing"></div></section>
+  <section class="view" id="v-skugga"><div id="skugga"></div></section>
 </main>
 <script>
 const REFRESH_MS = 60000;
 const WEBHOOK_URL = "__WEBHOOK_URL__";
 const TAKE_SECRET = "__TAKE_SECRET__";
-let currentSport = "nba";
+const MARKET = {h2h: "Matchvinnare", spreads: "Handikapp", totals: "Totalt"};
+const BOOK = {paf: "Paf", svenskaspel: "Svenska Spel", atg: "ATG"};
+const STATUS = {SUGGESTED: "FÖRSLAG", PENDING: "ÖPPET", WON: "VUNNET", LOST: "FÖRLORAT", VOID: "VOID", SHADOW: "SKUGGA"};
+let sport = "nba", view = "spel", data = null;
 
-async function takeBet(sport, matchId, market, selection, btn) {
-  btn.disabled = true;
-  btn.textContent = "Tar spelet…";
-  try {
-    const resp = await fetch(WEBHOOK_URL, {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({action: "TAKE_BET", take_secret: TAKE_SECRET, sport, match_id: matchId, market, selection}),
-    });
-    const data = await resp.json();
-    if (data.ok) { btn.textContent = "Tas om hand…"; }
-    else { btn.textContent = "Kunde inte ta spelet"; btn.disabled = false; }
-  } catch (e) {
-    btn.textContent = "Kunde inte ta spelet"; btn.disabled = false;
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const kr = v => v == null ? "–" : `${v > 0 ? "+" : ""}${Math.round(v).toLocaleString("sv-SE")} kr`;
+const pct = (v, d = 1) => v == null ? "–" : `${v.toFixed(d)} %`;
+const sign = v => v > 0 ? "pos" : v < 0 ? "neg" : "";
+const unit = () => sport === "tennis" ? "games" : "poäng";
+function when(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return d.toLocaleDateString("sv-SE", {weekday: "short", day: "numeric", month: "short"}) + " " +
+         d.toLocaleTimeString("sv-SE", {hour: "2-digit", minute: "2-digit"});
+}
+function avatar(p) {
+  if (!p) return "";
+  if (p.logo) return `<img class="crest" src="${esc(p.logo)}" alt="" loading="lazy">`;
+  if (p.flag) return `<img class="flag" src="${esc(p.flag)}" alt="${esc(p.ioc || "")}" loading="lazy" onerror="this.style.display='none'">`;
+  const ini = String(p.name || "?").split(" ").map(w => w[0]).slice(0, 2).join("");
+  return `<span class="ph">${esc(ini)}</span>`;
+}
+const parts = b => (b.analysis && b.analysis.participants) || [];
+
+/* ---------------------------------------------------------------- Spel */
+function liveProgress(bet, s) {
+  if (s.home_score == null || s.away_score == null || s.state === "pre") return "";
+  const home = s.home_score, away = s.away_score;
+  let txt = "", cls = "flat";
+  if (bet.market === "totals") {
+    const tot = home + away, need = bet.line - tot;
+    txt = `Total ${tot}`;
+    if (s.state === "post") cls = (bet.pick === "Over" ? tot > bet.line : tot < bet.line) ? "up" : "down";
+    else if (bet.pick === "Over") { cls = need < 0 ? "up" : "flat"; txt += need > 0 ? ` · ${need.toFixed(1)} kvar` : " · över"; }
+    else { cls = need > 0 ? "up" : "down"; txt += ` · marginal ${need.toFixed(1)}`; }
+  } else {
+    const isHome = norm(bet.pick) === norm(s.home);
+    const margin = isHome ? home - away : away - home;
+    const v = margin + (bet.market === "spreads" ? bet.line : 0);
+    txt = bet.market === "spreads" ? `Täcker med ${v > 0 ? "+" : ""}${v.toFixed(1)}` : (margin > 0 ? `Leder med ${margin}` : margin < 0 ? `Under med ${-margin}` : "Lika");
+    cls = v > 0 ? "up" : v < 0 ? "down" : "flat";
   }
+  return `<span class="track ${cls}">${esc(txt)}</span>`;
 }
+const norm = s => String(s || "").toLowerCase().normalize("NFKD").replace(/[^a-z0-9 ]/g, "").trim();
 
-function fmtTime(iso) {
-  try { return new Date(iso).toLocaleTimeString("sv-SE", {hour: "2-digit", minute: "2-digit"}); }
-  catch { return ""; }
-}
-
-function renderLive(live) {
-  const el = document.getElementById("live-cards");
+function renderLive() {
+  const el = document.getElementById("live");
+  const live = data.live || [];
   if (!live.length) { el.innerHTML = '<div class="empty">Inga pågående eller nyss avslutade matcher.</div>'; return; }
-  el.innerHTML = live.map(s => `
-    <div class="card live-card ${s.state === "in" ? "is-live" : ""}">
-      <div class="matchup">
-        <div class="team">
-          ${s.home_logo ? `<img src="${s.home_logo}" alt="">` : ""}
-          <span class="team-name">${s.home}</span>
-        </div>
-        <div class="score">${s.home_score ?? "-"}</div>
-      </div>
-      <div class="matchup" style="margin-top:6px">
-        <div class="team">
-          ${s.away_logo ? `<img src="${s.away_logo}" alt="">` : ""}
-          <span class="team-name">${s.away}</span>
-        </div>
-        <div class="score">${s.away_score ?? "-"}</div>
-      </div>
-      <div class="clock">${s.state === "post" ? "Avslutad" : (s.clock || (s.period ? "Period " + s.period : ""))}</div>
-    </div>
-  `).join("");
+  const order = {in: 0, pre: 1, post: 2};
+  el.innerHTML = [...live].sort((a, b) => (order[a.state] ?? 3) - (order[b.state] ?? 3)).map(s => {
+    const mine = data.bets.filter(b => b.match_id === s.event_id && ["PENDING", "WON", "LOST", "VOID"].includes(b.status));
+    const flagOf = name => { for (const b of data.bets) for (const p of parts(b)) if (norm(p.name) === norm(name)) return p; return null; };
+    const av = (logo, name) => logo ? `<img class="crest" src="${esc(logo)}" alt="">` : avatar(flagOf(name)) || "";
+    const tag = s.state === "in" ? '<span class="tag tag-live">LIVE</span>' : s.state === "post" ? '<span class="tag tag-post">SLUT</span>' : '<span class="tag tag-pre">SNART</span>';
+    const clock = s.state === "post" ? "Avslutad" : esc(s.clock || (s.period ? "Period " + s.period : ""));
+    return `<div class="card live ${s.state === "in" ? "is-live" : ""}">
+      <div class="live-h">${tag}<span class="clock">${clock}</span></div>
+      <div class="row">${av(s.home_logo, s.home)}<span class="tname">${esc(s.home)}</span><span class="score num">${s.home_score ?? "–"}</span></div>
+      <div class="row">${av(s.away_logo, s.away)}<span class="tname">${esc(s.away)}</span><span class="score num">${s.away_score ?? "–"}</span></div>
+      ${mine.map(b => `<div class="mybet"><span>Ditt spel: <b>${esc(b.selection)}</b> @ ${b.odds.toFixed(2)}</span>${liveProgress(b, s)}</div>`).join("")}
+    </div>`;
+  }).join("");
 }
 
-function renderBets(bets) {
-  const el = document.getElementById("bet-cards");
-  if (!bets.length) { el.innerHTML = '<div class="empty">Inga spel ännu.</div>'; return; }
-  el.innerHTML = bets.map(b => `
-    <div class="card bet">
-      <div class="bet-top">
-        <div>
-          <div class="bet-match">${b.match}</div>
-          <div class="bet-sel">${b.selection} · ${b.market}</div>
-        </div>
-        <span class="badge badge-${b.status}">${b.status}</span>
+function betCard(b, withButton) {
+  const ps = parts(b);
+  return `<div class="card">
+    <div class="bet-top">
+      <div style="min-width:0">
+        <div class="bet-match">${ps.map(avatar).join("")}<span>${esc(b.match)}</span></div>
+        <div class="sub">${esc(when(b.start_time))}${b.analysis && b.analysis.context ? " · " + esc(b.analysis.context.tournament) : ""}</div>
+        <div class="mk" style="margin-top:10px">${MARKET[b.market] || b.market}</div>
+        <div class="bet-sel">${esc(b.selection)}${sport === "tennis" && b.market !== "h2h" ? " games" : ""}</div>
       </div>
-      <div class="bet-meta">
-        <span>Odds <b>${b.odds.toFixed(2)}</b></span>
-        <span>Edge <b>${b.edge_pct.toFixed(1)}%</b></span>
-        <span>Insats <b>${b.stake_sek.toFixed(0)} kr</b></span>
-        ${b.profit_sek != null ? `<span>Resultat <b>${b.profit_sek > 0 ? "+" : ""}${b.profit_sek.toFixed(0)} kr</b></span>` : ""}
-      </div>
-      ${b.status === "SUGGESTED" ? `<button class="take-btn" data-match-id="${b.match_id}" data-market="${b.market}" data-selection="${b.selection}">✅ Ta spelet</button>` : ""}
+      <span class="badge b-${b.status}">${STATUS[b.status] || b.status}</span>
     </div>
-  `).join("");
+    <div class="meta">
+      <div><label>Odds</label><span class="num">${b.odds.toFixed(2)}</span></div>
+      <div><label>Bolag</label><span>${esc(BOOK[b.bookmaker] || b.bookmaker || "–")}</span></div>
+      <div><label>Spelbar till</label><span class="num">${b.min_odds ? b.min_odds.toFixed(2) : "–"}</span></div>
+      <div><label>Insats</label><span class="num">${Math.round(b.stake_sek)} kr</span></div>
+      <div><label>Edge</label><span class="num pos">${b.edge_pct.toFixed(1)} %</span></div>
+    </div>
+    ${withButton ? `<button class="take" data-m="${esc(b.match_id)}" data-k="${esc(b.market)}" data-s="${esc(b.selection)}">✅ Ta spelet</button>` : ""}
+  </div>`;
 }
 
-document.getElementById("bet-cards").addEventListener("click", (ev) => {
-  const btn = ev.target.closest(".take-btn");
-  if (!btn) return;
-  takeBet(currentSport, btn.dataset.matchId, btn.dataset.market, btn.dataset.selection, btn);
-});
+function renderSpel() {
+  const sugg = data.bets.filter(b => b.status === "SUGGESTED");
+  const open = data.bets.filter(b => b.status === "PENDING");
+  document.getElementById("n-sugg").textContent = sugg.length || "";
+  document.getElementById("n-open").textContent = open.length || "";
+  document.getElementById("c-spel").textContent = (sugg.length + open.length) || "";
+  document.getElementById("sugg").innerHTML = sugg.length ? sugg.map(b => betCard(b, true)).join("") : '<div class="empty">Inga förslag just nu – boten letar var 30:e minut.</div>';
+  document.getElementById("open").innerHTML = open.length ? open.map(b => betCard(b, false)).join("") : '<div class="empty">Inga öppna spel.</div>';
+  renderLive();
+}
+
+async function takeBet(btn) {
+  btn.disabled = true; btn.textContent = "Tar spelet…";
+  try {
+    const resp = await fetch(WEBHOOK_URL, {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({action: "TAKE_BET", take_secret: TAKE_SECRET, sport, match_id: btn.dataset.m, market: btn.dataset.k, selection: btn.dataset.s})});
+    const res = await resp.json();
+    btn.textContent = res.ok ? "Tas om hand – bokförs om en stund" : "Kunde inte ta spelet";
+    if (!res.ok) btn.disabled = false;
+  } catch (e) { btn.textContent = "Kunde inte ta spelet"; btn.disabled = false; }
+}
+document.getElementById("sugg").addEventListener("click", ev => { const b = ev.target.closest(".take"); if (b) takeBet(b); });
+
+/* ---------------------------------------------------------------- Analys */
+function seriesChart(s, u) {
+  const items = [...(s.items || [])].reverse();   // äldst till vänster
+  if (!items.length) return `<div class="series"><div class="series-h"><span class="t">${esc(s.title)}</span></div><div class="sub">Ingen historik i datan.</div></div>`;
+  const isTotal = s.market === "totals";
+  const ref = isTotal ? s.line : (s.market === "spreads" && s.line != null ? (s.perspective === "opponent" ? s.line : -s.line) : 0);
+  const vals = items.map(i => i.value).concat([ref]);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (isTotal) { const pad = Math.max(4, (hi - lo) * .15); lo -= pad; hi += pad; }
+  else { const m = Math.max(Math.abs(lo), Math.abs(hi), 1) * 1.15; lo = -m; hi = m; }
+  const y = v => (hi - v) / (hi - lo) * 100;
+  const base = isTotal ? lo : 0;
+  const cols = items.map(i => {
+    const top = Math.min(y(i.value), y(base)), h = Math.max(Math.abs(y(i.value) - y(base)), 1.5);
+    const cls = i.hit === true ? "hit" : i.hit === false ? "miss" : "push";
+    return `<div class="col"><div class="b ${cls}" style="top:${top}%;height:${h}%"></div><div class="tip">${esc(i.label)}: ${i.value > 0 && !isTotal ? "+" : ""}${i.value} ${u}</div></div>`;
+  }).join("");
+  const refLabel = isTotal ? `linje ${s.line}` : (s.market === "spreads" ? `gräns ${ref > 0 ? "+" : ""}${ref}` : "0");
+  return `<div class="series">
+    <div class="series-h"><span class="t">${esc(s.title)}</span><span class="hits ${s.n && s.hits / s.n >= .5 ? "pos" : "neg"}">${s.hits}/${s.n} <span class="sub">klarade</span></span></div>
+    <div class="chart">${cols}${!isTotal ? `<div class="zeroline" style="top:${y(0)}%"></div>` : ""}<div class="refline" style="top:${y(ref)}%"><span>${esc(refLabel)}</span></div></div>
+    <div class="labels">${items.map(i => `<span>${esc(i.label.split(" ")[0])}</span>`).join("")}</div>
+  </div>`;
+}
+
+function analysisCard(b) {
+  const a = b.analysis || {}, ps = parts(b), u = a.unit || unit();
+  const model = b.model_prob * 100, market = b.no_vig_prob * 100, implied = 100 / b.odds;
+  const exp = Object.entries(a.expected || {}).map(([k, v]) => `<li>${esc(k)}: <b>${v > 0 && !k.includes("Förväntade") ? "+" : ""}${v} ${esc(u)}</b></li>`).join("");
+  const prices = (a.prices || []).map(p => `${esc(BOOK[p.bookmaker] || p.bookmaker)} ${p.odds.toFixed(2)}`).join(" · ");
+  return `<div class="card an">
+    <div class="an-head">
+      <div><div class="vs">${ps[0] ? avatar(ps[0]) + esc(ps[0].name) : esc(b.match)}${ps[1] ? `<span class="x">vs</span>${avatar(ps[1])}${esc(ps[1].name)}` : ""}</div>
+        <div class="sub">${esc(when(b.start_time))}${a.context ? ` · ${esc(a.context.tournament)} · ${esc(a.context.surface)} · bäst av ${a.context.best_of}` : ""}</div></div>
+      <span class="badge b-${b.status}">${STATUS[b.status] || b.status}</span>
+    </div>
+    <div class="an-body">
+      <div>
+        <div class="mk">${MARKET[b.market] || b.market}</div>
+        <div class="bet-sel">${esc(b.selection)}${sport === "tennis" && b.market !== "h2h" ? " games" : ""}</div>
+        <div class="meta">
+          <div><label>Bästa odds</label><span class="num">${b.odds.toFixed(2)}</span></div>
+          <div><label>Bolag</label><span>${esc(BOOK[b.bookmaker] || b.bookmaker || "–")}</span></div>
+          <div><label>Spelbar till</label><span class="num">${b.min_odds ? b.min_odds.toFixed(2) : "–"}</span></div>
+          <div><label>Insats</label><span class="num">${Math.round(b.stake_sek)} kr</span></div>
+        </div>
+        <div class="probs">
+          <div class="prob"><span>Modell</span><div class="ptrack"><div class="pfill" style="width:${model}%;background:var(--accent)"></div></div><b>${model.toFixed(1)}%</b></div>
+          <div class="prob"><span>Marknad (devig)</span><div class="ptrack"><div class="pfill" style="width:${market}%;background:var(--blue)"></div></div><b>${market.toFixed(1)}%</b></div>
+          <div class="prob"><span>Oddset (råpris)</span><div class="ptrack"><div class="pfill" style="width:${implied}%;background:var(--text-faint)"></div></div><b>${implied.toFixed(1)}%</b></div>
+        </div>
+        <ul class="facts">
+          <li>Edge <b class="pos">${b.edge_pct.toFixed(1)} %</b>${b.p_push > 0 ? ` · push-risk ${(b.p_push * 100).toFixed(1)} %` : ""}</li>
+          ${exp}
+          ${(b.key_factors || []).map(f => `<li>${esc(f)}</li>`).join("")}
+          ${(b.risk_flags || []).map(f => `<li class="risk">⚠ ${esc(f)}</li>`).join("")}
+          ${prices ? `<li>Priser: ${prices}</li>` : ""}
+        </ul>
+      </div>
+      <div>
+        ${(a.series || []).map(s => seriesChart(s, u)).join("") || '<div class="sub">Ingen historik i datan.</div>'}
+        <div class="note">Staplarna visar senaste matcherna mot <b>exakt den här linjen</b> (grön = hade klarat den, röd = inte, gul = push).
+        De är beskrivande underlag – sannolikheten ovan kommer enbart från modellen, inte från staplarna.</div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderAnalys() {
+  const list = data.bets.filter(b => ["SUGGESTED", "PENDING"].includes(b.status));
+  document.getElementById("c-analys").textContent = list.length || "";
+  document.getElementById("analys").innerHTML = list.length ? list.map(analysisCard).join("")
+    : '<div class="empty">Ingen analys att visa – inga förslag eller öppna spel just nu.</div>';
+}
+
+/* ---------------------------------------------------------------- Bokföring */
+function curveSvg(curve) {
+  if (curve.length < 2) return '<div class="sub" style="padding:30px 0;text-align:center">Kurvan visas när minst två spel är avgjorda.</div>';
+  const W = 800, H = 190, P = 26;
+  const vals = [0, ...curve.map(c => c.profit_sek)];
+  const lo = Math.min(...vals), hi = Math.max(...vals), span = (hi - lo) || 1;
+  const x = i => P + i / (vals.length - 1) * (W - 2 * P), yv = v => P / 2 + (hi - v) / span * (H - P);
+  const pts = vals.map((v, i) => `${x(i).toFixed(1)},${yv(v).toFixed(1)}`).join(" ");
+  const last = vals[vals.length - 1], color = last >= 0 ? "#35d08a" : "#e5596e";
+  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+    <line x1="${P}" x2="${W - P}" y1="${yv(0)}" y2="${yv(0)}" stroke="#2c3848" stroke-dasharray="4 4"/>
+    <polyline points="${P},${yv(0)} ${pts} ${x(vals.length - 1)},${yv(0)}" fill="${color}" fill-opacity=".09" stroke="none"/>
+    <polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2.4" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+    <circle cx="${x(vals.length - 1)}" cy="${yv(last)}" r="4" fill="${color}"/>
+  </svg>`;
+}
+
+function ledgerHtml(L, rows, shadow) {
+  const t = L.total;
+  const kpi = (label, v, s, cls = "") => `<div class="card kpi"><label>${label}</label><div class="v ${cls}">${v}</div><div class="s">${s || ""}</div></div>`;
+  const byMarket = Object.entries(L.by_market).map(([m, s]) => `<tr><td>${MARKET[m]}</td><td class="r">${s.n}</td>
+    <td class="r">${s.won}–${s.lost}${s.void ? `–${s.void}` : ""}</td><td class="r">${pct(s.hit_rate_pct)}</td><td class="r">${pct(s.expected_hit_pct)}</td>
+    <td class="r">${s.avg_odds ? s.avg_odds.toFixed(2) : "–"}</td><td class="r">${Math.round(s.staked_sek)} kr</td>
+    <td class="r ${sign(s.profit_sek)}">${kr(s.profit_sek)}</td><td class="r ${sign(s.roi_pct)}">${pct(s.roi_pct)}</td></tr>`).join("");
+  const cal = L.calibration.length ? L.calibration.map(c => `<div class="cal"><span>${c.bin}</span>
+      <div class="bars"><div class="m" style="width:${c.model_pct}%"></div><div class="a" style="width:${c.actual_pct}%"></div></div>
+      <span>${c.actual_pct.toFixed(0)} % / ${c.model_pct.toFixed(0)} % <span style="color:var(--text-faint)">(n=${c.n})</span></span></div>`).join("")
+    : '<div class="sub">Kalibreringen visas när spel är avgjorda.</div>';
+  const settled = rows.filter(r => ["WON", "LOST", "VOID"].includes(r.status)).slice().sort((a, b) => (b.start_time || "").localeCompare(a.start_time || ""));
+  const pending = rows.filter(r => r.status === (shadow ? "SHADOW" : "PENDING"));
+  const list = r => `<tr><td>${esc(when(r.start_time).split(" ").slice(0, 3).join(" "))}</td><td>${esc(r.match)}</td><td>${MARKET[r.market]}</td>
+    <td>${esc(r.selection)}</td><td class="r">${r.odds.toFixed(2)}</td><td class="r">${r.edge_pct.toFixed(1)} %</td><td class="r">${Math.round(r.stake_sek)} kr</td>
+    <td><span class="badge b-${r.status}">${STATUS[r.status] || r.status}</span></td><td class="r ${sign(r.profit_sek)}">${r.profit_sek == null ? "–" : kr(r.profit_sek)}</td></tr>`;
+  return `
+    <div class="kpis">
+      ${kpi("Resultat", kr(t.profit_sek), `${t.n} avgjorda${shadow ? " skuggspel (nominellt 100 kr/st)" : " spel"}`, sign(t.profit_sek))}
+      ${kpi("ROI", pct(t.roi_pct), `på ${Math.round(t.staked_sek).toLocaleString("sv-SE")} kr satsat`, sign(t.roi_pct))}
+      ${kpi("Träff", pct(t.hit_rate_pct), `modellen väntade ${pct(t.expected_hit_pct)}`)}
+      ${kpi("Snittodds", t.avg_odds ? t.avg_odds.toFixed(2) : "–", `snitt-edge ${pct(t.avg_edge_pct)}`)}
+      ${kpi(shadow ? "Oavgjorda skuggor" : "Öppna spel", pending.length, shadow ? "graderas automatiskt" : "väntar på resultat")}
+    </div>
+    <div class="grid2">
+      <div class="card curve"><h2 class="sec">Resultatkurva</h2>${curveSvg(L.curve)}</div>
+      <div class="card"><h2 class="sec">Kalibrering</h2>
+        <div class="legend"><span><i style="background:rgba(91,147,255,.5)"></i>Modellens sannolikhet</span><span><i style="background:var(--accent)"></i>Faktisk träff</span></div>
+        <div class="calib">${cal}</div></div>
+    </div>
+    <div class="card mt"><h2 class="sec">Per marknad</h2><div class="tablewrap"><table>
+      <tr><th>Marknad</th><th class="r">Spel</th><th class="r">V–F–Void</th><th class="r">Träff</th><th class="r">Väntad</th><th class="r">Snittodds</th><th class="r">Satsat</th><th class="r">Resultat</th><th class="r">ROI</th></tr>
+      ${byMarket}</table></div></div>
+    <div class="card mt"><h2 class="sec">${shadow ? "Skuggspel" : "Avgjorda spel"} <span class="n">${settled.length + pending.length}</span></h2><div class="tablewrap"><table>
+      <tr><th>Datum</th><th>Match</th><th>Marknad</th><th>Spel</th><th class="r">Odds</th><th class="r">Edge</th><th class="r">Insats</th><th>Status</th><th class="r">Resultat</th></tr>
+      ${pending.map(list).join("")}${settled.map(list).join("") || ""}
+      ${!settled.length && !pending.length ? '<tr><td colspan="9" class="sub" style="text-align:center;padding:24px">Inget här ännu.</td></tr>' : ""}
+    </table></div></div>
+    ${shadow ? '<div class="note">Skuggspel = bästa nära-missen per match (edge över 0 men under 3.2 %-golvet). Skickas aldrig live – de spåras bara för att se om golvet ligger rätt.</div>' : ""}`;
+}
+
+function render() {
+  renderSpel(); renderAnalys();
+  document.getElementById("bokforing").innerHTML = ledgerHtml(data.ledger, data.bets, false);
+  document.getElementById("skugga").innerHTML = ledgerHtml(data.shadow_ledger, data.shadow || [], true);
+  document.getElementById("c-skugga").textContent = (data.shadow || []).filter(s => s.status === "SHADOW").length || "";
+}
 
 async function load() {
   try {
-    const resp = await fetch(`${currentSport}/data.json?t=${Date.now()}`, {cache: "no-store"});
-    const data = await resp.json();
-    renderLive(data.live || []);
-    renderBets(data.bets || []);
-    document.getElementById("updated").textContent = "Uppdaterad " + fmtTime(data.generated_at);
+    const resp = await fetch(`${sport}/data.json?t=${Date.now()}`, {cache: "no-store"});
+    data = await resp.json();
+    data.bets = data.bets || []; data.shadow = data.shadow || [];
+    data.ledger = data.ledger || {total: {}, by_market: {}, curve: [], calibration: []};
+    data.shadow_ledger = data.shadow_ledger || {total: {}, by_market: {}, curve: [], calibration: []};
+    render();
+    document.getElementById("updated").textContent = "Uppdaterad " + when(data.generated_at);
   } catch (e) {
-    document.getElementById("live-cards").innerHTML = '<div class="empty">Kunde inte läsa data just nu.</div>';
+    document.getElementById("live").innerHTML = '<div class="empty">Kunde inte läsa data just nu.</div>';
   }
 }
 
-document.querySelectorAll("nav.sports button").forEach(btn => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll("nav.sports button").forEach(b => b.classList.remove("active"));
-    btn.classList.add("active");
-    currentSport = btn.dataset.sport;
-    load();
-  });
+document.getElementById("sport-pill").addEventListener("click", ev => {
+  const b = ev.target.closest("button"); if (!b) return;
+  document.querySelectorAll("#sport-pill button").forEach(x => x.classList.toggle("active", x === b));
+  sport = b.dataset.sport; load();
 });
-
+document.getElementById("tabs").addEventListener("click", ev => {
+  const b = ev.target.closest("button"); if (!b) return;
+  view = b.dataset.view;
+  document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("active", x === b));
+  document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === "v-" + view));
+});
 load();
 setInterval(load, REFRESH_MS);
 </script>

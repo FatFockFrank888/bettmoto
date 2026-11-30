@@ -84,8 +84,8 @@ def test_fetch_upcoming_matches_nba_filters_window_completed_and_dedupes():
     assert [m.event_id for m in out] == ["100"]
     assert out[0].venue_city == "Boston"
     assert out[0].competitors == [
-        {"id": "1", "name": "BOS", "home_away": "home"},
-        {"id": "2", "name": "MIA", "home_away": "away"},
+        {"id": "1", "name": "BOS", "home_away": "home", "abbr": None},
+        {"id": "2", "name": "MIA", "home_away": "away", "abbr": None},
     ]
 
 

@@ -73,6 +73,31 @@ inblandat i den vägen. Sajtens "Ta spelet"-knapp är opåverkad och förblir n�
 Utöver de sex som redan finns (se huvud-README/CLAUDE.md), lägg till:
 `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TAKE_SECRET` (samma tre värden som i din `.env`).
 
+---
+
+## ETAPP 3 (2026-11-30) - nya kolumner + hemligheterna ut ur koden
+
+**Varför:** `Code.gs` hade tidigare `SHARED_SECRET`/`TAKE_SECRET` hårdkodade, och filen ligger i
+det PUBLIKA repot. Webhook-URL:en byggs in i den publika sajten (för "Ta spelet"-knappen). Med
+båda kunde vem som helst skriva falska rader i arken eller ändra graderingar. Nu läses båda
+hemligheterna ur Script Properties (som `GITHUB_PAT`), och de gamla värdena (som finns kvar i
+git-historiken för alltid) byts ut.
+
+Kolumnerna **P Linje, Q Bolag, R Spelbar till** är redan tillagda i `Bets` i båda arken.
+
+Gör i den här ordningen (annars avvisas spel under tiden):
+
+1. **Nya hemligheter i `.env`** (kör i PowerShell från projektmappen - skriver aldrig ut värdena):
+   `python scripts/rotate_secrets.py`
+2. Apps Script (BettMoto – Tennis → Extensions → Apps Script): ersätt hela `Code.gs` med den nya
+   filen och spara.
+3. Project Settings → Script Properties → lägg till två rader:
+   `SHARED_SECRET` = värdet av `WEBHOOK_SHARED_SECRET` i `.env`, och
+   `TAKE_SECRET` = värdet av `TAKE_SECRET` i `.env`.
+4. Deploy → **Manage deployments** → pennan → **Version: New version** → Deploy (samma URL behålls).
+5. Uppdatera GitHub Secrets direkt efteråt: `python scripts/rotate_secrets.py --push-github`
+   (läser `.env` och kör `gh secret set` för de två hemligheterna).
+
 ### D. Slå på GitHub Pages för repot
 
 Settings → Pages (i `FatFockFrank888/bettmoto` på GitHub) → **Source**: välj **GitHub Actions**

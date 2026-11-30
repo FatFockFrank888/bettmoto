@@ -96,6 +96,10 @@ class GameRef:
     home_team_id: Optional[int]
     away_team_id: Optional[int]
     status: str
+    # Slutresultat (verifierat live 2026-11-30: fälten finns i `games`-svaret för avslutade
+    # matcher) - används ENDAST av analysvyn (src/analysis/recent_form.py), inte av modellen.
+    home_team_score: Optional[int] = None
+    away_team_score: Optional[int] = None
 
 
 def _parse_games(data: object) -> list[GameRef]:
@@ -114,7 +118,9 @@ def _parse_games(data: object) -> list[GameRef]:
         out.append(GameRef(game_id=gid, day=_safe_int(g.get("day"), 0),
                            home_team_id=_safe_int_or_none(g.get("home_team_id")),
                            away_team_id=_safe_int_or_none(g.get("away_team_id")),
-                           status=str(g.get("status") or "")))
+                           status=str(g.get("status") or ""),
+                           home_team_score=_safe_int_or_none(g.get("home_team_score")),
+                           away_team_score=_safe_int_or_none(g.get("away_team_score"))))
     return out
 
 
