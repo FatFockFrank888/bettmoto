@@ -287,6 +287,15 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   spärr kan utvärderas för sig. Äldre skuggspel = "Okänt skäl" (inget i efterhand gissat).
 - Telegram-länken: `?sport=<sport>&m=<match_id>#analys` markerar rätt analyskort.
 
+## 16. ETAPP 5: RESULTATBESKED I TELEGRAM (2026-11-30)
+- `src/notifications/result_notifier.py`: när rättningen flyttar ett RIKTIGT spel PENDING ->
+  WON/LOST/VOID köas ett besked (app_settings `result_queue`) - exakt en gång, eftersom en rättad
+  rad aldrig rättas igen. `main.mode_grade` skickar kön efter varje rättning; misslyckat utskick
+  (även Telegrams `ok:false`) ligger kvar, högst 48 försök (ett dygn). Skuggspel får inget besked.
+- Beskedet: utfall, spel, odds, resultat i kr, slutresultat ur ESPN (NBA "Borta x – y Hemma",
+  tennis setsiffror), void-orsak, resultat hittills per sport (samma ledger som sajten), länk
+  till matchvyn. `live-and-grade.yml`:s rättningssteg har nu TELEGRAM_BOT_TOKEN/CHAT_ID.
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.

@@ -33,6 +33,7 @@ from typing import Literal, Optional
 
 from src.data_fetchers.espn_fetcher import NBA_SCOREBOARD, TENNIS_SCOREBOARD, TENNIS_SINGLES_SLUG
 from src.database.db_manager import DatabaseManager, parse_utc
+from src.notifications.result_notifier import enqueue_result
 from src.sheets_sync.webhook_sender import PostFn, http_post_json, send_grade_update
 from src.utils.entity_resolver import normalize_name
 from src.utils.net_utils import FetchJson, http_get_json
@@ -229,6 +230,16 @@ def grade_bet(comp: dict, bet: dict) -> Optional[GradeOutcome]:
     return _grade_line_market(comp, bet)
 
 
+def _sport_totals(db: DatabaseManager):
+    """Resultat hittills per sport (samma uträkning som sajtens Bokföring) - för resultatbeskedet."""
+    def fn(sport: str) -> dict:
+        from src.site_export import ledger
+        rows = [r for r in db.get_recent_analyzed_matches(sport=sport, limit=1000)
+                if not r.get("is_shadow") and r["status"] != "EXPIRED"]
+        return ledger(rows)["total"]
+    return fn
+
+
 def grade_pending_bets(
     db: DatabaseManager, now: Optional[datetime] = None, fetch: FetchJson = http_get_json,
     webhook_url: Optional[str] = None, post: PostFn = http_post_json, webhook_secret: Optional[str] = None,
@@ -283,6 +294,9 @@ def grade_pending_bets(
             counts["graded_shadow"] += 1
             continue
         counts["graded"] += 1
+        # Etapp 5: resultatbesked i Telegram - köas exakt här (raden har just gått PENDING -> avgjord,
+        # så samma spel köas aldrig två gånger); skickas av main.mode_grade via flush_results.
+        enqueue_result(db, bet, outcome.status, outcome.profit_sek, outcome.note, comp, totals_fn=_sport_totals(db))
         if webhook_url:
             sent = send_grade_update(bet["match_id"], bet["market"], bet["selection"], outcome.status,
                                      outcome.profit_sek, bet["sport"], webhook_url, post=post,

@@ -189,9 +189,17 @@ def mode_update_db(db: DatabaseManager, stat_api_key: Optional[str] = None) -> N
         log.warning("update-db: STAT_API_KEY saknas - NBA-ligasnitt uppdaterades inte.")
 
 
-def mode_grade(db: DatabaseManager, webhook_url: Optional[str], webhook_secret: Optional[str] = None) -> None:
+def mode_grade(db: DatabaseManager, webhook_url: Optional[str], webhook_secret: Optional[str] = None,
+               telegram_token: Optional[str] = None, telegram_chat_id: Optional[str] = None) -> None:
     counts = grade_pending_bets(db, webhook_url=webhook_url, webhook_secret=webhook_secret)
     log.info("grade: klart - %s", counts)
+    # Etapp 5: resultatbesked för spel som just avgjorts (och kvarliggande från en tidigare körning
+    # där Telegram inte svarade). Får aldrig fälla rättningen.
+    from src.notifications.result_notifier import flush_results
+    try:
+        log.info("grade: resultatbesked - %s", flush_results(db, telegram_token, telegram_chat_id))
+    except Exception:
+        log.exception("grade: resultatbesked kunde inte skickas - försöker igen nästa körning.")
 
 
 def mode_build_site(
@@ -936,7 +944,8 @@ def main() -> None:
     if args.mode == "update-db":
         mode_update_db(db, stat_api_key=stat_api_key)
     elif args.mode == "grade":
-        mode_grade(db, webhook_url, webhook_secret=webhook_secret)
+        mode_grade(db, webhook_url, webhook_secret=webhook_secret,
+                   telegram_token=telegram_token, telegram_chat_id=telegram_chat_id)
     elif args.mode == "process-taken":
         # Fyllda av .github/workflows/bet-taken.yml från repository_dispatch:s client_payload -
         # inte vanliga driftsinställningar, så egna miljövariabler (inte argparse-flaggor):
