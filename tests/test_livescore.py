@@ -145,3 +145,20 @@ def test_tennis_sets_won_and_games_per_set_from_linescores():
     assert (s.home_score, s.away_score) == (1, 1)
     assert s.home_lines == (6, 4, 2) and s.away_lines == (3, 6, 1)
     assert s.start_time == "2026-11-30T01:00Z"
+
+
+def test_upcoming_tennis_match_gets_venue_city():
+    """Verifierad ESPN-struktur: comp.venue.fullName / event.venue.displayName = "Auckland, New Zealand"."""
+    start = (NOW + timedelta(hours=3)).isoformat().replace("+00:00", "Z")
+
+    def fetch(url):
+        if url == ef.TENNIS_SCOREBOARD.format(tour="atp", ymd=NOW.strftime("%Y%m%d")):
+            return {"events": [{"name": "ASB Classic", "venue": {"displayName": "Auckland, New Zealand"},
+                                "groupings": [{"grouping": {"slug": "mens-singles"}, "competitions": [{
+                                    "id": "c1", "date": start, "status": {"type": {"state": "pre", "completed": False}},
+                                    "competitors": [{"id": "1", "athlete": {"displayName": "A"}},
+                                                    {"id": "2", "athlete": {"displayName": "B"}}]}]}]}]}
+        return {"events": []}
+
+    up = ef.fetch_upcoming_matches("atp", NOW, fetch=fetch)
+    assert [(m.name, m.venue_city) for m in up] == [("ASB Classic", "Auckland")]

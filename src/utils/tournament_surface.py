@@ -108,4 +108,28 @@ def update_tournament_surfaces(
     now = now or datetime.now(timezone.utc)
     _players, matches = load_sackmann(tour, fetch_text, seasons_back=seasons_back, now=now)
     index = build_tournament_surface_index(matches)
-    return db.upsert_tournament_surfaces(index)
+    # Per tur (2026-11-30): samma stad kan ha olika underlag för herrar och damer (Stuttgart: ATP gräs,
+    # WTA grus) - en gemensam nyckel lät den senast uppdaterade turen skriva över den andra.
+    return db.upsert_tournament_surfaces({f"{tour.lower()}{TOUR_KEY_SEP}{name}": s for name, s in index.items()})
+
+
+TOUR_KEY_SEP = "|"
+
+
+def tour_index(full_index: dict[str, str], tour: str) -> dict[str, str]:
+    """Turens egna nycklar (prefix borttaget). Äldre rader utan prefix (före 2026-11-30) används bara
+    om turen ännu saknar egna - nästa update-db skriver de nya."""
+    prefix = f"{tour.lower()}{TOUR_KEY_SEP}"
+    own = {k[len(prefix):]: v for k, v in full_index.items() if k.startswith(prefix)}
+    if own:
+        return own
+    return {k: v for k, v in full_index.items() if TOUR_KEY_SEP not in k}
+
+
+def resolve_by_city(city: Optional[str], index: dict[str, str]) -> Optional[str]:
+    """Reserv när turneringsnamnet (ESPN:s sponsornamn, "ASB Classic") inte hittas: matchens stad mot
+    Sackmanns turneringsnamn ("Auckland"). Bara EXAKT träff efter normalisering - en stad får aldrig
+    fuzzy-matchas (för många städer liknar varandra)."""
+    if not city or not index:
+        return None
+    return index.get(normalize_name(city))

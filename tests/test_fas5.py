@@ -841,7 +841,31 @@ def test_update_tournament_surfaces_persists_to_db(tmp_path, monkeypatch):
     n = update_tournament_surfaces(db, "atp", fetch_text=fake_fetch, seasons_back=1,
                                    now=datetime(2024, 12, 1, tzinfo=timezone.utc))
     assert n == 1
-    assert db.get_tournament_surface_index() == {"wimbledon": "grass"}
+    assert db.get_tournament_surface_index() == {"atp|wimbledon": "grass"}   # nyckel per tur (2026-11-30)
+
+
+def test_surface_index_is_per_tour_with_legacy_fallback_and_exact_city_reserve(tmp_path):
+    """Stuttgart: ATP gräs, WTA grus - får inte skriva över varandra. ESPN:s sponsornamn ("ASB Classic")
+    hittas via staden ("Auckland"), men bara exakt - aldrig en fuzzy stad. Äldre rader utan tur används
+    bara tills turen har egna."""
+    import main as app
+    from src.utils.tournament_surface import resolve_by_city, tour_index
+    db = DatabaseManager(tmp_path / "s.db")
+    db.upsert_tournament_surfaces({"stuttgart": "clay"})
+    assert app.db_surface_resolver(db, "atp")("Stuttgart") == "clay"          # bara äldre rader -> används
+    db.upsert_tournament_surfaces({"atp|stuttgart": "grass", "wta|stuttgart": "clay", "atp|auckland": "hard"})
+    full = db.get_tournament_surface_index()
+    assert tour_index(full, "atp") == {"stuttgart": "grass", "auckland": "hard"}
+    assert app.db_surface_resolver(db, "atp")("Stuttgart") == "grass"
+    assert app.db_surface_resolver(db, "wta")("Stuttgart") == "clay"
+    stg = {"Boss Open": "Stuttgart", "Porsche Tennis Grand Prix": "Stuttgart"}.get   # sponsornamn -> stad
+    assert app.db_surface_resolver(db, "atp", city=stg)("Boss Open") == "grass"
+    assert app.db_surface_resolver(db, "wta", city=stg)("Porsche Tennis Grand Prix") == "clay"
+    city = {"ASB Classic": "Auckland", "Nowhere Open": "Aucklnd"}.get
+    r = app.db_surface_resolver(db, "atp", city=city)
+    assert r("ASB Classic") == "hard"
+    assert r("Nowhere Open") is None                                          # felstavad stad -> ingen gissning
+    assert resolve_by_city(None, {"a": "hard"}) is None
 
 
 # =============================================================== live_tennis_api

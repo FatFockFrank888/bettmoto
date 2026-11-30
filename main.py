@@ -125,7 +125,8 @@ from src.models.tennis_lines import TOUR_FORM_SD, build_tennis_line_model
 from src.models.tennis_model import TennisPlayerInputs, predict_tennis_match
 from src.sheets_sync.webhook_sender import confirm_and_publish, record_shadow, suggest_bet
 from src.utils.entity_resolver import normalize_name, resolve_nba_team, resolve_tennis_player
-from src.utils.tournament_surface import resolve_tournament_surface, update_tournament_surfaces
+from src.utils.tournament_surface import (resolve_by_city, resolve_tournament_surface, tour_index,
+                                          update_tournament_surfaces)
 
 log = logging.getLogger(__name__)
 
@@ -137,13 +138,21 @@ def _no_surface_source(_tournament_name: str) -> Optional[str]:
     return None
 
 
-def db_surface_resolver(db: DatabaseManager) -> SurfaceResolver:
+def db_surface_resolver(db: DatabaseManager, tour: str = "atp", city: Optional[Callable[[str], Optional[str]]] = None
+                        ) -> SurfaceResolver:
     """Bygger en SurfaceResolver (lager 2, se moduldocstring) ur den redan uppdaterade
-    tournament_surfaces-tabellen - billigt, inget nätverksanrop. Läser indexet EN gång."""
-    index = db.get_tournament_surface_index()
+    tournament_surfaces-tabellen - billigt, inget nätverksanrop. Läser indexet EN gång, för EN tur
+    (Stuttgart har olika underlag för ATP och WTA). `city(namn)` ger matchens stad som reserv när
+    turneringsnamnet inte hittas (ESPN:s sponsornamn, verifierat mot jan 2026: bara Australian Open
+    träffade på namnet - Brisbane/Auckland/Adelaide/Hongkong m.fl. hade alla hoppats över)."""
+    index = tour_index(db.get_tournament_surface_index(), tour)
     if not index:
         return _no_surface_source
-    return lambda tournament_name: resolve_tournament_surface(tournament_name, index)
+
+    def resolve(tournament_name: str) -> Optional[str]:
+        return resolve_tournament_surface(tournament_name, index) or (
+            resolve_by_city(city(tournament_name), index) if city else None)
+    return resolve
 
 
 # De EXAKT fyra Grand Slam-turneringarna - stabil, verifierbar domänkunskap (inte en gissning):
@@ -392,14 +401,16 @@ def mode_live_tennis(
     tennis är TURNERINGENS namn - det sparas istället i analysens context).
     """
     now = now or datetime.now(timezone.utc)
-    surface_resolver = surface_resolver or db_surface_resolver(db)
     counts = {"analyzed": 0, "skipped_unresolved_player": 0, "skipped_unknown_surface": 0,
              "skipped_no_odds": 0, "suggested": 0, "shadow": 0, "lines_evaluated": 0}
     injury_facts = classify_news_items(aggregate_news())
 
+    injected_resolver = surface_resolver
     for tour in ("atp", "wta"):
         name_index = db.get_name_index(tour.upper())
         players_by_id = {p["player_id"]: p for p in db.get_tennis_players(tour.upper())}
+        city_of: dict[str, Optional[str]] = {}
+        surface_resolver = injected_resolver or db_surface_resolver(db, tour, city=city_of.get)
         try:
             upcoming = ef.fetch_upcoming_matches(tour, now, window_hours=36)
         except Exception:
@@ -440,6 +451,7 @@ def mode_live_tennis(
 
                 lt_match = (lta.find_match_by_names(live_tennis_matches, name_a, name_b, near_time=match.start_time)
                            if live_tennis_matches else None)
+                city_of[match.name] = match.venue_city
                 surface = (lt_match.surface if lt_match else None) or surface_resolver(match.name)
                 if surface not in ("hard", "clay", "grass"):
                     counts["skipped_unknown_surface"] += 1

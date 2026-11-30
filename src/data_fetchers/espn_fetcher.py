@@ -47,7 +47,7 @@ class UpcomingMatch:
     start_time: datetime
     name: str
     competitors: list[dict]           # [{"id","name","home_away"}] (home_away är None för tennis)
-    venue_city: Optional[str] = None  # bara NBA - matchar nba_model.predict_nba_game(venue_city=...)
+    venue_city: Optional[str] = None  # NBA: nba_model (höjd/Denver); tennis: underlagsreserv via stadsnamn
 
 
 def fetch_upcoming_matches(
@@ -129,6 +129,13 @@ def _parse_upcoming(sport: Sport, event: dict, comp: dict) -> Optional[UpcomingM
     venue_city = None
     if sport == "nba":
         venue_city = ((comp.get("venue") or {}).get("address") or {}).get("city")
+    else:
+        # Verifierat 2026-11-30 i riktiga svar: event.venue.displayName = "Brisbane, Australia",
+        # comp.venue.fullName = samma. Staden (före första kommatecknet) = Sackmanns turneringsnamn
+        # för de flesta tour-event ("Brisbane", "Auckland", "Hong Kong").
+        raw = (comp.get("venue") or {}).get("fullName") or (event.get("venue") or {}).get("displayName")
+        if isinstance(raw, str) and raw.strip():
+            venue_city = raw.split(",")[0].strip() or None
     cid = comp.get("id")
     if cid is None:
         return None

@@ -296,6 +296,17 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   tennis setsiffror), void-orsak, resultat hittills per sport (samma ledger som sajten), länk
   till matchvyn. `live-and-grade.yml`:s rättningssteg har nu TELEGRAM_BOT_TOKEN/CHAT_ID.
 
+## 17. TENNISBEREDSKAP: UNDERLAG PER TUR + STADSRESERV (2026-11-30)
+- Kontroll mot ALLA riktiga ESPN-matcher jan 2026: lager 2 hittade bara Australian Open -
+  ESPN använder sponsornamn ("Brisbane International presented by ANZ", "ASB Classic"), Sackmann
+  stadsnamn. Analyserbart: ATP 53 % -> 92 %, WTA 31 % -> 72 % efter rättningen (resten = WTA 125
+  utan Sackmann-data, t.ex. Canberra/Mumbai/Manila - hoppas över, rätt enligt stealth-regeln).
+- `tournament_surfaces` har nu nycklar per tur (`atp|stuttgart` gräs, `wta|stuttgart` grus - en
+  gemensam nyckel lät den senast uppdaterade turen skriva över den andra). Äldre nycklar utan tur
+  används bara tills nästa update-db skrivit turens egna.
+- Reserv: matchens stad (ESPN `comp.venue.fullName` / `event.venue.displayName`, före första
+  kommat) mot turens turneringsnamn - bara EXAKT normaliserad träff, aldrig fuzzy.
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.
