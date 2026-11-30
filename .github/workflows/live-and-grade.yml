@@ -1,0 +1,62 @@
+name: Live analys + gradering
+
+# FAS 7: körs var 30 min (offset från hela/halva timmen, enligt GitHubs egen rekommendation
+# för att undvika köbildning vid :00/:30). Respekterar Live Tennis API:s gräns på 100 anrop/dag
+# (2 anrop/körning x 48 körningar/dag = 96, under gränsen med marginal).
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch: {}
+
+# Förhindrar att två körningar (eller denna + update-db) skriver till databas-cachen samtidigt.
+concurrency:
+  group: bettmoto-run
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Installera beroenden
+        run: pip install -r requirements.txt
+
+      # Databasen ligger ALDRIG i git (den innehåller riktig bet-historia - skulle exponeras
+      # publikt). Persisteras istället i GitHub Actions' egen, privata cache mellan körningar.
+      - name: Återställ databas från cache
+        uses: actions/cache/restore@v4
+        with:
+          path: data/betting_engine.db
+          key: bettmoto-db-${{ github.run_id }}
+          restore-keys: |
+            bettmoto-db-
+
+      - name: Kör live-analys (tennis + NBA)
+        env:
+          BANKROLL_SEK: ${{ secrets.BANKROLL_SEK }}
+          GOOGLE_SHEETS_WEBHOOK_URL: ${{ secrets.GOOGLE_SHEETS_WEBHOOK_URL }}
+          WEBHOOK_SHARED_SECRET: ${{ secrets.WEBHOOK_SHARED_SECRET }}
+          THE_ODDS_API_KEY: ${{ secrets.THE_ODDS_API_KEY }}
+          LIVE_TENNIS_API: ${{ secrets.LIVE_TENNIS_API }}
+          STAT_API_KEY: ${{ secrets.STAT_API_KEY }}
+        run: python main.py --mode live
+
+      - name: Gradera avgjorda spel
+        env:
+          GOOGLE_SHEETS_WEBHOOK_URL: ${{ secrets.GOOGLE_SHEETS_WEBHOOK_URL }}
+          WEBHOOK_SHARED_SECRET: ${{ secrets.WEBHOOK_SHARED_SECRET }}
+        run: python main.py --mode grade
+
+      # if: always() - spara det nya läget även om ett steg ovan skulle misslyckas (enskilda
+      # matchers fel fångas redan internt i main.py; detta skyddar bara mot ett totalt krasch).
+      - name: Spara databas till cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data/betting_engine.db
+          key: bettmoto-db-${{ github.run_id }}
