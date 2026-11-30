@@ -32,8 +32,13 @@ SITE_URL = "https://fatfockfrank888.github.io/bettmoto/"
 MAX_CALLBACK_DATA_BYTES = 64
 
 
-def _take_callback_data(sport: str, match_id: str, market: str, selection: str) -> Optional[str]:
+def _take_callback_data(sport: str, match_id: str, market: str, selection: str,
+                        row_id: Optional[int] = None) -> Optional[str]:
     data = f"{sport}:{match_id}|{market}|{selection}"
+    if len(data.encode("utf-8")) > MAX_CALLBACK_DATA_BYTES and row_id is not None:
+        # Player props har långa val ("Jamal Murray över 22.5 poäng") - då pekar knappen på
+        # databasradens id i stället ("props:#123"); poll_callback_queries slår upp raden.
+        data = f"{sport}:#{int(row_id)}"
     if len(data.encode("utf-8")) > MAX_CALLBACK_DATA_BYTES:
         log.warning("Telegram: callback_data för %s/%s/%s överskrider %d bytes - skickar utan "
                    "'Ta spelet'-knapp (ett knapptryck skulle annars kunna peka på fel rad).",
@@ -42,7 +47,10 @@ def _take_callback_data(sport: str, match_id: str, market: str, selection: str) 
     return data
 
 
-MARKET_LABELS: dict[str, str] = {"h2h": "Matchvinnare", "spreads": "Handikapp", "totals": "Totalt"}
+MARKET_LABELS: dict[str, str] = {"h2h": "Matchvinnare", "spreads": "Handikapp", "totals": "Totalt",
+                                 "prop_pts": "Spelarpoäng", "prop_reb": "Spelarreturer", "prop_ast": "Spelarassist",
+                                 "prop_fg3m": "Trepoängare", "prop_pr": "Poäng + returer", "prop_pa": "Poäng + assist",
+                                 "prop_ra": "Returer + assist", "prop_pra": "Poäng + returer + assist"}
 BOOKMAKER_LABELS: dict[str, str] = {"paf": "Paf", "svenskaspel": "Svenska Spel", "atg": "ATG"}
 
 
@@ -69,13 +77,15 @@ def format_suggestion_text(decision: DecisionResult) -> str:
 
 def send_suggestion(
     token: str, chat_id: str, decision: DecisionResult, post: PostFn = http_post_json,
+    row_id: Optional[int] = None,
 ) -> bool:
     """Skickar ett FÖRSLAGET spel (inte bokfört) med "Ta spelet"-knapp om callback_data får plats,
     annars samma meddelande utan knapp. Returnerar True vid lyckad POST till Telegrams API
     (säger inget om huruvida användaren sedan trycker knappen)."""
     text = format_suggestion_text(decision)
     payload: dict = {"chat_id": chat_id, "text": text}
-    callback_data = _take_callback_data(decision.sport, decision.match_id, decision.market, decision.selection)
+    callback_data = _take_callback_data(decision.sport, decision.match_id, decision.market, decision.selection,
+                                        row_id=row_id)
     if callback_data is not None:
         payload["reply_markup"] = {"inline_keyboard": [[{"text": "✅ Ta spelet", "callback_data": callback_data}]]}
     return post(TELEGRAM_API.format(token=token, method="sendMessage"), payload) is not None
@@ -141,7 +151,9 @@ def poll_callback_queries(
         sep = raw.find(":")
         if sep < 0:
             continue
-        parts = raw[sep + 1:].split("|")
+        rest = raw[sep + 1:]
+        # Kort form "<sport>:#<radens id>" (player props) - main.mode_poll_telegram slår upp raden.
+        parts = [rest, "", ""] if rest.startswith("#") and rest[1:].isdigit() else rest.split("|")
         if len(parts) != 3:
             continue
         cq_id = cq.get("id")

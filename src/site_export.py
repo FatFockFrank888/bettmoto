@@ -59,6 +59,13 @@ def _bet_to_json(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _markets(rows: list[dict[str, Any]]) -> list[str]:
+    """Matchmarknaderna alltid (sajten visar dem även tomma); props-marknader i den ordning de finns."""
+    base = ["h2h", "spreads", "totals"]
+    props = sorted({r["market"] for r in rows if str(r.get("market", "")).startswith("prop_")})
+    return props if props and not any(r.get("market") in base for r in rows) else base + props
+
+
 def ledger(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Bokföring ur avgjorda spel (WON/LOST/VOID): totalt, per marknad, resultatkurva och
     kalibrering (modellens sannolikhet mot faktisk träffprocent). VOID räknas som satsat 0 -
@@ -96,7 +103,7 @@ def ledger(rows: list[dict[str, Any]]) -> dict[str, Any]:
                                 "actual_pct": sum(1 for r in b if r["status"] == "WON") / len(b) * 100.0})
     return {
         "total": summarize(settled),
-        "by_market": {m: summarize([r for r in settled if r["market"] == m]) for m in ("h2h", "spreads", "totals")},
+        "by_market": {m: summarize([r for r in settled if r["market"] == m]) for m in _markets(rows)},
         "curve": curve, "calibration": calibration,
     }
 
@@ -161,7 +168,7 @@ def model_vs_market(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
         }
 
     return {"total": stats(snapshots),
-            "by_market": {m: stats([r for r in snapshots if r["market"] == m]) for m in ("h2h", "spreads", "totals")}}
+            "by_market": {m: stats([r for r in snapshots if r["market"] == m]) for m in _markets(snapshots)}}
 
 
 def _sport_payload(db: DatabaseManager, sport: str, live_scores: list[ef.LiveScore], now: datetime) -> dict[str, Any]:
@@ -172,6 +179,9 @@ def _sport_payload(db: DatabaseManager, sport: str, live_scores: list[ef.LiveSco
     shadow.sort(key=lambda r: (0 if r["status"] == "SHADOW" else 1, r.get("start_time") or "", r["created_at"]))
     bets_json = [_bet_to_json(r) for r in real[:300]]
     shadow_json = [_bet_to_json(r) for r in shadow[:300]]
+    if sport == "props":
+        games = {str(r["match_id"]).split(":")[0] for r in rows}
+        live_scores = [s for s in live_scores if s.event_id in games]
     if sport == "tennis":
         # Lågsäsong/Challengers: ESPN listar dussintals tennismatcher vi aldrig rör - visa bara de vi
         # har ett spel eller skuggspel på (etapp 4).
@@ -220,6 +230,7 @@ def build_site(
     out_dir = Path(out_dir)
     (out_dir / "nba").mkdir(parents=True, exist_ok=True)
     (out_dir / "tennis").mkdir(parents=True, exist_ok=True)
+    (out_dir / "props").mkdir(parents=True, exist_ok=True)
 
     nba_live = _fetch_live_safely("nba", now, fetch)
     tennis_live = _fetch_live_safely("atp", now, fetch) + _fetch_live_safely("wta", now, fetch)
@@ -228,6 +239,8 @@ def build_site(
         json.dumps(_sport_payload(db, "nba", nba_live, now)), encoding="utf-8")
     (out_dir / "tennis" / "data.json").write_text(
         json.dumps(_sport_payload(db, "tennis", tennis_live, now)), encoding="utf-8")
+    (out_dir / "props" / "data.json").write_text(
+        json.dumps(_sport_payload(db, "props", nba_live, now)), encoding="utf-8")
 
     web_src = web_src or (Path(__file__).resolve().parent.parent / "web")
     index_src = web_src / "index.html"

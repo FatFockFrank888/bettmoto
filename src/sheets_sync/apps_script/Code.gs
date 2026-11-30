@@ -75,9 +75,10 @@ function doPost(e) {
       return _json({ok: false, error: "forbidden"});
     }
 
-    const sheetId = body.sport === "nba" ? NBA_SHEET_ID : TENNIS_SHEET_ID;
+    // Player props (2026-11-30) bokförs i NBA-arket, på en egen flik "Props" med egen översikt.
+    const sheetId = (body.sport === "nba" || body.sport === "props") ? NBA_SHEET_ID : TENNIS_SHEET_ID;
     const ss = SpreadsheetApp.openById(sheetId);
-    const betsSheet = ss.getSheetByName("Bets");
+    const betsSheet = ss.getSheetByName(body.sport === "props" ? "Props" : "Bets");
     if (!betsSheet) {
       return _json({ok: false, error: "bets_sheet_not_found"});
     }

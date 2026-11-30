@@ -233,6 +233,7 @@ table.box tr.tot td { font-weight: 700; color: var(--text-dim); }
     <div class="pill" id="sport-pill">
       <button data-sport="nba" class="active">NBA</button>
       <button data-sport="tennis">Tennis</button>
+      <button data-sport="props">Props</button>
     </div>
     <div class="spacer"></div>
     <span class="offline" id="offline">Offline – visar senast hämtade data</span>
@@ -268,12 +269,17 @@ table.box tr.tot td { font-weight: 700; color: var(--text-dim); }
 const REFRESH_MS = 60000;
 const WEBHOOK_URL = "__WEBHOOK_URL__";
 const TAKE_SECRET = "__TAKE_SECRET__";
-const MARKET = {h2h: "Matchvinnare", spreads: "Handikapp", totals: "Totalt"};
+const MARKET = {h2h: "Matchvinnare", spreads: "Handikapp", totals: "Totalt",
+  prop_pts: "Poäng", prop_reb: "Returer", prop_ast: "Assist", prop_fg3m: "Trepoängare", prop_pr: "Poäng + returer",
+  prop_pa: "Poäng + assist", prop_ra: "Returer + assist", prop_pra: "P + R + A"};
+const isProp = b => String(b.market || "").startsWith("prop_");
+const gameOf = b => String(b.match_id || "").split(":")[0];
 const BOOK = {paf: "Paf", svenskaspel: "Svenska Spel", atg: "ATG"};
 const STATUS = {SUGGESTED: "FÖRSLAG", PENDING: "ÖPPET", WON: "VUNNET", LOST: "FÖRLORAT", VOID: "VOID", SHADOW: "SKUGGA"};
 // Direktlänkar (t.ex. från Telegram): ?sport=tennis#analys öppnar rätt sport och flik direkt.
 const VIEWS = ["spel", "analys", "bokforing", "skugga"];
-let sport = new URLSearchParams(location.search).get("sport") === "tennis" ? "tennis" : "nba";
+let sport = ["tennis", "props"].includes(new URLSearchParams(location.search).get("sport"))
+  ? new URLSearchParams(location.search).get("sport") : "nba";
 let view = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "spel";
 let data = null;
 // ?m=<match_id>#analys markerar matchens analyskort; ?match=<match_id> öppnar matchvyn direkt.
@@ -302,14 +308,18 @@ const parts = b => (b.analysis && b.analysis.participants) || [];
 
 /* ---------------------------------------------------------------- Spel */
 const REASON = {low_edge: "Låg edge", questionable: "Osäker spelare", totals_off: "Totaler avstängda",
-                match_block: "Matchspärr", unknown: "Okänt skäl"};
+                match_block: "Matchspärr", unvalidated: "Marknad ej bevisad", teammate_out: "Ny frånvaro i laget",
+                quota: "Dagskvot nådd", unknown: "Okänt skäl"};
 const REASON_HELP = {low_edge: "edge över 0 men under 3,2 %-golvet", questionable: "osäker rotationsspelare – marknaden vet troligen mer",
   totals_off: "NBA-totaler spelas inte live förrän modellen bevisat sig", match_block: "en huvudlinje i matchen hade över 11 % edge (anomali)",
+  unvalidated: "props-marknaden har inte bevisat att modellen slår marknaden än", teammate_out:
+  "en lagkamrat med rotationsminuter är ny frånvaro - minuterna omfördelas", quota: "max 3 props per dag",
   unknown: "skapade innan skälen sparades"};
 const sum = a => (a || []).reduce((x, y) => x + y, 0);
 // Poängläge mot ett spel. Tennis: matchvinnare räknas i set, handikapp/total i games (summan av games per set,
 // tiebreak-set = 7-6 - samma som rättningen).
 function liveProgress(bet, s) {
+  if (isProp(bet)) return "";      // props: spelarens egen statistik visas i matchvyn (box score)
   if (s.home_score == null || s.away_score == null || s.state === "pre") return "";
   const tennisGames = sport === "tennis" && bet.market !== "h2h";
   const home = tennisGames ? sum(s.home_lines) : s.home_score, away = tennisGames ? sum(s.away_lines) : s.away_score;
@@ -331,8 +341,8 @@ function liveProgress(bet, s) {
   return `<span class="track ${cls}">${esc(txt)}</span>`;
 }
 const norm = s => String(s || "").toLowerCase().normalize("NFKD").replace(/[^a-z0-9 ]/g, "").trim();
-const oursFor = id => data.bets.filter(b => b.match_id === id && b.status !== "EXPIRED");
-const shadowsFor = id => (data.shadow || []).filter(b => b.match_id === id);
+const oursFor = id => data.bets.filter(b => (b.match_id === id || gameOf(b) === id) && b.status !== "EXPIRED");
+const shadowsFor = id => (data.shadow || []).filter(b => b.match_id === id || gameOf(b) === id);
 function partOf(name) { for (const b of data.bets.concat(data.shadow || [])) for (const p of parts(b)) if (norm(p.name) === norm(name)) return p; return null; }
 
 function setCells(mine, theirs) {
@@ -405,12 +415,30 @@ document.addEventListener("click", ev => {
   if (t && !ev.target.closest(".take") && !ev.target.closest(".sheet")) openMatch(t.dataset.ev);
 });
 
-function betRows(id, s) {
+// Props: spelarens statistik just nu ur ESPN:s box score (samma labels som rättningen använder).
+const PROP_PARTS = {prop_pts: ["PTS"], prop_reb: ["REB"], prop_ast: ["AST"], prop_fg3m: ["3PT"], prop_pr: ["PTS", "REB"],
+  prop_pa: ["PTS", "AST"], prop_ra: ["REB", "AST"], prop_pra: ["PTS", "REB", "AST"]};
+function propProgress(bet, box) {
+  const pid = (bet.analysis || {}).player_espn_id;
+  if (!box || !pid || !PROP_PARTS[bet.market]) return "";
+  for (const t of box.players || []) {
+    const blk = (t.statistics || [])[0] || {}, labels = blk.labels || [];
+    const a = (blk.athletes || []).find(x => String((x.athlete || {}).id) === String(pid));
+    if (!a) continue;
+    if (a.didNotPlay || !(a.stats || []).length) return '<span class="track flat">Spelar inte</span>';
+    const v = PROP_PARTS[bet.market].reduce((s, l) => s + (parseInt(String(a.stats[labels.indexOf(l)] || "0").split("-")[0], 10) || 0), 0);
+    const over = bet.pick === "Over", left = bet.line - v;
+    const cls = over ? (v > bet.line ? "up" : "flat") : (v < bet.line ? "up" : "down");
+    return `<span class="track ${cls}">${v} nu${over && left > 0 ? ` · ${left.toFixed(1)} kvar` : ""}</span>`;
+  }
+  return "";
+}
+function betRows(id, s, box) {
   const real = oursFor(id), sh = shadowsFor(id);
   if (!real.length && !sh.length) return "";
   const line = b => `<div class="mybet"><span><span class="badge b-${b.status}">${STATUS[b.status] || b.status}</span>
       ${MARKET[b.market] || b.market}: <b>${esc(b.selection)}</b> @ ${b.odds.toFixed(2)} · edge ${b.edge_pct.toFixed(1)} %
-      ${b.is_shadow ? `<span class="sub">(${esc(REASON[b.shadow_reason || "unknown"])})</span>` : ""}</span>${s ? liveProgress(b, s) : ""}</div>`;
+      ${b.is_shadow ? `<span class="sub">(${esc(REASON[b.shadow_reason || "unknown"])})</span>` : ""}</span>${isProp(b) ? propProgress(b, box) : s ? liveProgress(b, s) : ""}</div>`;
   return `<div class="card"><h2 class="sec">Våra spel i matchen</h2>${real.map(line).join("")}${sh.map(line).join("")}</div>`;
 }
 const SV = {"FG": "Fältmål", "Field Goal %": "Fältmål %", "3PT": "Trepoängare", "Three Point %": "Trepoäng %", "FT": "Straffar",
@@ -511,7 +539,7 @@ function nbaMatchHtml(d, id) {
     const ss = (d.seasonseries || [])[0];
     if (ss && ss.summary) preCards += `<div class="card"><h2 class="sec">Inbördes i säsong</h2><div class="sub">${esc(ss.summary)}${ss.seriesScore ? " · " + esc(ss.seriesScore) : ""}</div></div>`;
   }
-  return head + lineTable + betRows(id, s) + statsCard + leadersCard + playersCard + preCards
+  return head + lineTable + betRows(id, s, box) + statsCard + leadersCard + playersCard + preCards
     + `<div class="note">Källa: ESPN, hämtas direkt${state === "in" ? " och uppdateras var 30:e sekund medan matchen pågår" : ""}.</div>`;
 }
 
@@ -595,7 +623,7 @@ function betCard(b, withButton) {
       <div><label>Edge</label><span class="num pos">${b.edge_pct.toFixed(1)} %</span></div>
     </div>
     ${withButton ? `<button class="take" data-m="${esc(b.match_id)}" data-k="${esc(b.market)}" data-s="${esc(b.selection)}">✅ Ta spelet</button>` : ""}
-    <button class="mvbtn" data-ev="${esc(b.match_id)}">📊 Matchvy</button>
+    <button class="mvbtn" data-ev="${esc(isProp(b) ? gameOf(b) : b.match_id)}">📊 Matchvy</button>
   </div>`;
 }
 
@@ -683,7 +711,7 @@ function analysisCard(b) {
           ${(b.risk_flags || []).map(f => `<li class="risk">⚠ ${esc(f)}</li>`).join("")}
           ${prices ? `<li>Priser: ${prices}</li>` : ""}
         </ul>
-        <button class="mvbtn" data-ev="${esc(b.match_id)}">📊 Matchvy</button>
+        <button class="mvbtn" data-ev="${esc(isProp(b) ? gameOf(b) : b.match_id)}">📊 Matchvy</button>
       </div>
       <div>
         ${(a.series || []).map(s => seriesChart(s, u)).join("") || '<div class="sub">Ingen historik i datan.</div>'}
@@ -790,7 +818,7 @@ function mvmHtml(M) {
     <div class="tablewrap"><table>
       <tr><th>Marknad</th><th class="r">Linjer</th><th class="r">Log-loss modell</th><th class="r">Log-loss marknad</th>
         <th class="r">Fördel modell</th><th class="r">Osäkerhet (95 %)</th><th>Slutsats</th></tr>
-      ${row("Alla", M.total)}${row(MARKET.h2h, M.by_market.h2h)}${row(MARKET.spreads, M.by_market.spreads)}${row(MARKET.totals, M.by_market.totals)}
+      ${row("Alla", M.total)}${Object.keys(M.by_market || {}).map(m => row(MARKET[m] || m, M.by_market[m])).join("")}
     </table></div>
     <div class="note">Lägre log-loss = bättre förutsägelse. Båda bedöms på exakt samma utfall. Först när fördelen är större än osäkerheten
     är skillnaden statistiskt säker – det är det enda ärliga beviset för att modellen slår marknaden.</div></div>`;

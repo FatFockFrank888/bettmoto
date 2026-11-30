@@ -112,7 +112,9 @@ def suggest_bet(
             return "DUPLICATE"
     if telegram_token and telegram_chat_id:
         from src.notifications.telegram_sender import send_suggestion
-        if not send_suggestion(telegram_token, telegram_chat_id, decision, post=telegram_post):
+        row = db.get_match(decision.match_id, decision.market, decision.selection)
+        if not send_suggestion(telegram_token, telegram_chat_id, decision, post=telegram_post,
+                               row_id=row.get("id") if row else None):
             log.warning("Telegram-förslag misslyckades för %s/%s/%s - spelet finns ändå lokalt "
                        "(SUGGESTED) och syns på sajten, bara utan push.",
                        decision.match_id, decision.market, decision.selection)

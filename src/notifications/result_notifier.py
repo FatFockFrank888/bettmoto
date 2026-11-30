@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 QUEUE_KEY = "result_queue"
 MAX_ATTEMPTS = 48          # = ett dygn med en körning var 30:e minut
 _ICON = {"WON": "✅ VUNNET", "LOST": "❌ FÖRLORAT", "VOID": "↩️ VOID"}
-_SPORT = {"nba": "NBA", "tennis": "tennis"}
+_SPORT = {"nba": "NBA", "tennis": "tennis", "props": "props"}
 
 
 def score_line(comp: dict, sport: str) -> Optional[str]:
@@ -88,11 +88,14 @@ def _load(db) -> list[dict]:
 
 
 def enqueue_result(db, bet: dict, status: str, profit_sek: float, note: Optional[str],
-                   comp: dict, totals_fn: Optional[Callable[[str], dict]] = None) -> None:
-    """Köar ett besked. Får aldrig stoppa rättningen - fel loggas bara."""
+                   comp: Optional[dict], totals_fn: Optional[Callable[[str], dict]] = None,
+                   score: Optional[str] = None) -> None:
+    """Köar ett besked. Får aldrig stoppa rättningen - fel loggas bara. `score` ersätter
+    slutresultatet ur `comp` (player props: spelarens eget utfall)."""
     try:
         totals = totals_fn(bet["sport"]) if totals_fn else None
-        text = format_result_text(bet, status, profit_sek, note, score_line(comp, bet["sport"]), totals)
+        text = format_result_text(bet, status, profit_sek, note,
+                                  score if score is not None else (score_line(comp, bet["sport"]) if comp else None), totals)
         key = f"{bet['match_id']}|{bet['market']}|{bet['selection']}"
         q = [item for item in _load(db) if item.get("key") != key]
         q.append({"key": key, "text": text, "attempts": 0})

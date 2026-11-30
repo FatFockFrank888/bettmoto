@@ -117,6 +117,7 @@ from src.data_fetchers import kambi_odds as kambi
 from src.data_fetchers.tennis_biometrics_loader import run_update as update_tennis_db
 from src.database.db_manager import DatabaseManager
 from src.grader import grade_pending_bets
+from src.props.grader import grade_props
 from src.models.nba_model import (
     MARGIN_SD, TOTAL_SD, NbaTeamInputs, predict_nba_game, side_spread_probs, team_pace, total_probs,
 )
@@ -202,12 +203,32 @@ def mode_update_db(db: DatabaseManager, stat_api_key: Optional[str] = None) -> N
         log.warning("update-db: STAT_API_KEY saknas - NBA-ligasnitt uppdaterades inte.")
 
 
+def _props_graded_hook(db: DatabaseManager, webhook_url: Optional[str], webhook_secret: Optional[str]):
+    """Riktigt props-spel avgjort: Sheets (GRADE) + resultatbesked i Telegram - samma som övriga spel."""
+    from src.grader import _sport_totals
+    from src.notifications.result_notifier import enqueue_result
+    from src.sheets_sync.webhook_sender import send_grade_update
+
+    def hook(bet: dict, status: str, profit: float, note: str) -> None:
+        if webhook_url and not send_grade_update(bet["match_id"], bet["market"], bet["selection"], status, profit,
+                                                 "props", webhook_url, secret=webhook_secret):
+            log.warning("GRADE-webhook (props) misslyckades för %s/%s.", bet["match_id"], bet["selection"])
+        enqueue_result(db, bet, status, profit, note if status == "VOID" else None, None,
+                       totals_fn=_sport_totals(db), score=f"{bet['match_name']}: {note}")
+    return hook
+
+
 def mode_grade(db: DatabaseManager, webhook_url: Optional[str], webhook_secret: Optional[str] = None,
                telegram_token: Optional[str] = None, telegram_chat_id: Optional[str] = None) -> None:
     counts = grade_pending_bets(db, webhook_url=webhook_url, webhook_secret=webhook_secret)
     log.info("grade: klart - %s", counts)
     # Etapp 5: resultatbesked för spel som just avgjorts (och kvarliggande från en tidigare körning
     # där Telegram inte svarade). Får aldrig fälla rättningen.
+    # Player props: egen rättning mot ESPN:s box score (src/props/grader.py).
+    try:
+        log.info("grade (props): %s", grade_props(db, on_real_graded=_props_graded_hook(db, webhook_url, webhook_secret)))
+    except Exception:
+        log.exception("grade (props): oväntat fel - försöker igen nästa körning.")
     from src.notifications.result_notifier import flush_results
     try:
         log.info("grade: resultatbesked - %s", flush_results(db, telegram_token, telegram_chat_id))
@@ -247,6 +268,15 @@ def mode_poll_telegram(
             log.warning("poll-telegram: GOOGLE_SHEETS_WEBHOOK_URL saknas - kan inte publicera %s/%s/%s.",
                        req.match_id, req.market, req.selection)
             continue
+        if req.match_id.startswith("#"):
+            # Kort knappdata (player props, "props:#123"): slå upp raden - samma sport krävs, annars
+            # vore det ett knapptryck som pekar fel (förfalskat eller gammalt) och ignoreras.
+            row = db.get_match_by_id(int(req.match_id[1:]))
+            if row is None or row.get("sport") != req.sport:
+                log.warning("poll-telegram: okänd rad %s för %s - ignoreras.", req.match_id, req.sport)
+                continue
+            req = req.__class__(**{**req.__dict__, "match_id": row["match_id"], "market": row["market"],
+                                   "selection": row["selection"]})
         status = confirm_and_publish(req.match_id, req.market, req.selection, req.sport, db,
                                      webhook_url, secret=webhook_secret)
         log.info("poll-telegram: %s/%s/%s -> %s", req.match_id, req.market, req.selection, status)
@@ -994,6 +1024,130 @@ def _self_heal_before_live(db: DatabaseManager, stat_api_key: Optional[str], now
         log.exception("Självläkning: kunde inte räkna om NBA-regressionen - fortsätter med det som finns.")
 
 
+def _line_gone(row: dict, lines: list) -> bool:
+    """Bolagen erbjuder inte längre spelarens linje i den marknaden (Kambi-hämtningen lyckades -
+    `lines` är matchens aktuella utbud). Ett draget utbud är ett varningstecken, inget avbrott."""
+    market = str(row.get("market", ""))[5:]
+    name = str(row.get("selection", "")).rsplit(" över ", 1)[0].rsplit(" under ", 1)[0]
+    return not any(ln.market == market and normalize_name(ln.player) == normalize_name(name) for ln in lines)
+
+
+def mode_live_props(
+    db: DatabaseManager, bankroll_sek: float, telegram_token: Optional[str] = None,
+    telegram_chat_id: Optional[str] = None, now: Optional[datetime] = None,
+) -> dict[str, int]:
+    """Player props (src/props/pipeline.py - se dess moduldocstring för stealth och bevisregeln).
+    Delar skadekällorna med NBA (ESPN + Basketball-Reference + @UnderdogNBA). Ett fel för en match
+    stoppar aldrig resten; en saknad källa (Kambi, skadelistor) ger ingen analys alls - och därmed
+    heller ingen indragning (ett avbrott är inget bevis mot ett spel)."""
+    from src.props import pipeline as pp
+    from src.props.nba_model import project_player
+    from src.props.nba_stats import cached_player_games
+    now = now or datetime.now(timezone.utc)
+    counts: dict[str, int] = {"games": 0, "lines": 0, "evaluated": 0, "unmatched_player": 0, "suggested": 0,
+                              "shadow": 0, "snapshots": 0, "errors": 0}
+    try:
+        upcoming = ef.fetch_upcoming_matches("nba", now, window_hours=36)
+        kambi_matches = kambi.fetch_matches("nba")
+    except Exception:
+        log.exception("live (props): kunde inte hämta matcher/odds - hoppar över props.")
+        return counts
+    if not kambi_matches:
+        return counts
+    injury_reports, bbref_reports = ef.fetch_nba_injuries(), ef.fetch_bbref_injuries()
+    if not injury_reports and not bbref_reports:
+        log.warning("live (props): inga skadelistor - props analyseras inte (fulla trupper vore en gissning).")
+        counts["skipped_no_injury_data"] = len(upcoming)
+        return counts
+    injuries_by_team, _bbref_only = merge_injury_sources(injury_reports, bbref_reports)
+    try:
+        news = parse_news(fetch_google_news_x_bridge())
+    except Exception:
+        news = []
+    current, previous = pp.season_ids(now)
+    gamelogs: dict[str, Optional[list]] = {}
+
+    def games_of(pid: str):
+        if pid not in gamelogs:
+            cur = cached_player_games(db, pid, current, now=now)
+            prev = cached_player_games(db, pid, previous, now=now)
+            gamelogs[pid] = None if cur is None and prev is None else sorted(
+                {g.game_id: g for g in (prev or []) + (cur or [])}.values(), key=lambda g: g.date)
+        return gamelogs[pid]
+
+    rosters_cache: dict[str, list] = {}
+    for match in upcoming:
+        try:
+            home = next((c for c in match.competitors if c.get("home_away") == "home"), None)
+            away = next((c for c in match.competitors if c.get("home_away") == "away"), None)
+            if home is None or away is None or not home.get("id") or not away.get("id"):
+                continue
+            lines = pp.fetch_game_props(kambi_matches, home["name"], away["name"], match.start_time)
+            if not lines:
+                continue
+            for c in (home, away):
+                if c["id"] not in rosters_cache:
+                    rosters_cache[c["id"]] = ef.fetch_nba_roster(str(c["id"]))
+            rosters = {"home": rosters_cache[home["id"]], "away": rosters_cache[away["id"]]}
+            if not rosters["home"] or not rosters["away"]:
+                continue
+            abbr = {"home": resolve_nba_team(home["name"]), "away": resolve_nba_team(away["name"])}
+            injuries = {s: list(injuries_by_team.get(abbr[s], [])) for s in ("home", "away")}
+            if news and abbr["home"] and abbr["away"]:
+                merged, _flags = apply_news(injuries_by_team, news,
+                                            {abbr["home"]: rosters["home"], abbr["away"]: rosters["away"]}, match.start_time)
+                injuries = {s: merged.get(abbr[s], injuries[s]) for s in ("home", "away")}
+            game = pp.GameInputs(match_id=match.event_id, name=match.name, start=match.start_time,
+                                 home={"id": home["id"], "name": home["name"], "abbr": home.get("abbr")},
+                                 away={"id": away["id"], "name": away["name"], "abbr": away.get("abbr")},
+                                 lines=lines, rosters=rosters, injuries=injuries)
+            decisions, snapshots, reasons, gc = pp.evaluate_game(game, project_player, games_of, bankroll_sek, now)
+            counts["games"] += 1
+            for k in ("lines", "evaluated", "unmatched_player"):
+                counts[k] += gc.get(k, 0)
+            if snapshots:
+                db.upsert_line_snapshots(snapshots, now=now)
+                counts["snapshots"] += len(snapshots)
+            # Öppna props-förslag i matchen prövas mot den nya analysen (samma regler som övriga spel).
+            by_mid: dict[str, list] = {}
+            for d in decisions:
+                by_mid.setdefault(d.match_id, []).append(d)
+            for row in db.get_props_rows_for_game(match.event_id):
+                if row["status"] != "SUGGESTED" or row.get("is_shadow"):
+                    continue
+                mid = row["match_id"]
+                ds = by_mid.get(mid, [])
+                if mid in gc["unpriced_ids"]:
+                    continue        # data saknas (t.ex. ESPN-avbrott) - inget bevis mot spelet
+                if mid in gc["out_ids"]:
+                    blocked = "spelaren är ute"
+                elif not ds:
+                    if not _line_gone(row, lines):
+                        continue    # linjen finns men spelaren kunde inte placeras - inget bevis
+                    blocked = None  # bolagen har dragit linjen -> withdraw_reason: "linjen finns inte längre"
+                else:
+                    blocked = {"questionable": "spelaren är osäker inför matchen",
+                               "teammate_out": "ny frånvaro i laget (minuterna omfördelas)"}.get(reasons.get(mid, ""))
+                _review_open_suggestions(db, mid, ds, blocked, telegram_token, telegram_chat_id,
+                                         counts, offered={(d.market, d.selection) for d in ds})
+            existing = db.get_props_rows_for_game(match.event_id)
+            has_real = any(not r.get("is_shadow") for r in existing)
+            has_shadow = any(r.get("is_shadow") for r in existing)
+            quota_left = pp.PROPS_MAX_PER_DAY - pp.props_today(db, match.start_time)
+            picks, shadows = pp.select_game(decisions, reasons, pp.in_bet_window(match.start_time, now), quota_left)
+            for d in picks:
+                if not has_real and suggest_bet(d, db, telegram_token=telegram_token,
+                                                telegram_chat_id=telegram_chat_id) == "SUGGESTED":
+                    counts["suggested"] += 1
+            for d in shadows:
+                if not has_shadow and not has_real and record_shadow(d, db) == "SHADOW":
+                    counts["shadow"] += 1
+        except Exception:
+            log.exception("live (props): oväntat fel för %s - hoppar över matchen.", match.name)
+            counts["errors"] += 1
+    return counts
+
+
 def _record_health(db: DatabaseManager, nba_counts: dict, tennis_counts: dict,
                    telegram_token: Optional[str], telegram_chat_id: Optional[str]) -> None:
     """Drifthälsa (src/notifications/health.py): logga körningen och larma via Telegram vid systemfel.
@@ -1063,6 +1217,11 @@ def main() -> None:
         nba_counts = mode_live_nba(db, bankroll_sek, stat_api_key=stat_api_key,
                                    telegram_token=telegram_token, telegram_chat_id=telegram_chat_id)
         log.info("live (NBA): %s", nba_counts)
+        try:
+            log.info("live (props): %s", mode_live_props(db, bankroll_sek, telegram_token=telegram_token,
+                                                          telegram_chat_id=telegram_chat_id))
+        except Exception:
+            log.exception("live (props): oväntat fel - NBA/tennis påverkas inte.")
         _record_health(db, nba_counts, tennis_counts, telegram_token, telegram_chat_id)
         # Självläkning: kom ingen morgonsammanfattning (update-db kan ha kastats av GitHubs kö - en ny
         # väntande körning i samma concurrency-grupp ersätter den gamla), skickar live-körningen den.

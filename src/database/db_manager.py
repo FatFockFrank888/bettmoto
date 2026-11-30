@@ -133,6 +133,14 @@ CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+-- Player props (2026-11-30): ESPN-gamelog per spelare och säsong, hämtas om högst var 6:e timme
+-- (src/props/nba_stats.py). Nyckel "espn_id|säsong".
+CREATE TABLE IF NOT EXISTS props_gamelog_cache (
+    cache_key TEXT PRIMARY KEY,
+    games_json TEXT NOT NULL,
+    fetched_at TEXT NOT NULL
+);
 """
 
 PLAYER_COLUMNS: tuple[str, ...] = (
@@ -541,6 +549,29 @@ class DatabaseManager:
         with self.connect() as conn:
             conn.execute("UPDATE line_snapshots SET status = ? WHERE match_id = ? AND market = ? AND selection = ?",
                          (status, match_id, market, selection))
+
+    def get_match_by_id(self, row_id: int) -> Optional[dict[str, Any]]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM analyzed_matches WHERE id = ?", (int(row_id),)).fetchone()
+            return dict(row) if row else None
+
+    def get_props_rows_for_game(self, game_id: str) -> list[dict[str, Any]]:
+        """Alla props-rader (spel + skuggspel) för en NBA-match - match_id = "<match>:<spelare>"."""
+        with self.connect() as conn:
+            cur = conn.execute("SELECT * FROM analyzed_matches WHERE sport = 'props' AND match_id LIKE ?",
+                               (f"{game_id}:%",))
+            return [dict(r) for r in cur.fetchall()]
+
+    def get_props_gamelog(self, cache_key: str) -> Optional[dict[str, Any]]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM props_gamelog_cache WHERE cache_key = ?", (cache_key,)).fetchone()
+            return dict(row) if row else None
+
+    def save_props_gamelog(self, cache_key: str, games_json: str, fetched_at: str) -> None:
+        with self.connect() as conn:
+            conn.execute("INSERT INTO props_gamelog_cache (cache_key, games_json, fetched_at) VALUES (?, ?, ?) "
+                         "ON CONFLICT(cache_key) DO UPDATE SET games_json = excluded.games_json, "
+                         "fetched_at = excluded.fetched_at", (cache_key, games_json, fetched_at))
 
     def get_setting(self, key: str) -> Optional[str]:
         with self.connect() as conn:

@@ -250,11 +250,13 @@ def grade_pending_bets(
     now = now or datetime.now(timezone.utc)
     counts = {"graded": 0, "graded_shadow": 0, "ungradeable_market": 0, "not_found": 0,
               "expired": db.expire_stale_suggestions(now)}
-    pending = db.get_matches_by_status("PENDING") + db.get_matches_by_status("SHADOW")
+    # Player props rättas av src/props/grader.py (box score per spelare) - inte här.
+    pending = [r for r in db.get_matches_by_status("PENDING") + db.get_matches_by_status("SHADOW")
+               if r.get("sport") != "props"]
 
     # Modell mot marknad: huvudlinjer vars match har startat rättas med samma logik (db.line_snapshots).
     snapshots = [r for r in db.get_line_snapshots(status="OPEN")
-                 if (st := parse_utc(r.get("start_time"))) is not None
+                 if r.get("sport") != "props" and (st := parse_utc(r.get("start_time"))) is not None
                  and now - timedelta(days=GRADE_LOOKBACK_DAYS) <= st <= now]
     ids_by_espn_sport: dict[str, set[str]] = {}
     for bet in pending + snapshots:

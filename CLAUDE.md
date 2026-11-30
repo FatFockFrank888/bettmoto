@@ -333,6 +333,38 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   bara skuggspel och indragning av öppna förslag) + riskflagga med källa.
 - Testerna stänger alltid av bryggan (`tests/conftest.py`).
 
+## 20. PLAYER PROPS (NBA) - STATISTISK MODELL, INTE CLV-JAKT (2026-11-30)
+- **Bakgrund (verifierat i `C:\Users\Admin\propsbot-main\GRANSKNING_NBA.md`)**: den gamla propsboten
+  limiterades. Dess modell slog INTE marknaden (Brier 0.2416 mot 0.2385); vinsten kom från CLV
+  (+2.3 pe) via prisjakt mellan 7 Kambi-bolag mot Pinnacle, skanning var 10:e min, odds <= 180 s,
+  livespel. Ny regel: BettMotos "aldrig player props" gäller matchmotorn; props är ett eget
+  delsystem (`src/props/`) med egna, striktare regler.
+- **Data**: Kambi-props (`kambi_props.py`) - tvåsidiga huvudlinjer per spelare (pts/reb/ast/fg3m/
+  pr/pa/ra[/pra]), ~7 % marginal, identiska priser hos Paf/SvS/ATG; "X+"-stegar och
+  kvartsmarknader används aldrig. ESPN-gamelog (`nba_stats.py`, cache 6 h i
+  `props_gamelog_cache`) - innevarande + förra säsongen. Spelare matchas mot matchens två
+  ESPN-trupper (rapidfuzz >= 88 %).
+- **Modell**: `nba_model.py` (minuter x takt, empirisk Bayes, skattad överdispersion, korrelerade
+  kombinationer) - walk-forward-testad i `backtest.py`/`scripts/props_backtest.py`.
+- **Stealth/urval** (`pipeline.py`): förslag bara 30-90 min före start, edge 3.2-10 % (> 10 % =
+  anomali), högst 1 per match och 3 per dag, 0.20 Kelly med tak 1 % av bankrullen, bolag växelvis.
+  Spelaren Out -> ingen analys; osäker -> skugga; ny rotationsfrånvaro i laget -> skugga.
+- **Bevis före pengar**: `PROPS_LIVE_MARKETS` är TOM -> varje kandidat blir skuggspel ("unvalidated")
+  och varje huvudlinje en modell-mot-marknad-rad (`line_snapshots`, sport 'props'). En marknad
+  läggs till först när modell mot marknad visar signifikant bättre log-loss (> 2 SE) på >= 300 linjer.
+- **Lagring/rättning**: `analyzed_matches` med sport 'props', match_id "<ESPN-match>:<ESPN-spelare>".
+  `src/props/grader.py` rättar mot ESPN:s box score (spelade inte = VOID, heltalslinje exakt = VOID);
+  vanliga grader.py rör inte props. Indragning, resultatbesked, morgonsammanfattning gäller props också.
+  Telegram-knappen för långa props-val använder radens id ("props:#123").
+- **Sajt**: sport-knappen "Props" (egen data.json), matchvyn visar spelarens statistik live mot linjen.
+- **Sheets** (ny design 2026-11-30, alla ark): flik "Översikt" (nyckeltal + 5 diagram: resultatkurva,
+  resultat per marknad, ROI per månad, utfall, kalibrering + senaste 10 spelen) som räknar ur
+  "Bets" via fliken "Beräkningar" (synlig, krävs av diagrammen). NBA-arket har även "Props",
+  "Props-översikt", "Propsberäkningar". Verifierat med 8 testrader mot facit (alla värden exakta),
+  testraderna borttagna. LÄRDOM: ett diagram vars serie är helt tom när det skapas tappar serien -
+  hjälpkolumnerna ger därför 0 (inte tomt) när inget är avgjort. Kopiera aldrig diagram mellan ark
+  (källområdena töms) - skapa om dem. Code.gs routar sport 'props' till NBA-arkets flik "Props".
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.

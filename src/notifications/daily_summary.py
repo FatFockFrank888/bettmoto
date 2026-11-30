@@ -19,7 +19,7 @@ from src.database.db_manager import DatabaseManager, parse_utc
 from src.notifications.telegram_sender import SITE_URL  # en enda källa för sajtens adress
 from src.site_export import ledger, model_vs_market
 _SWE = ZoneInfo("Europe/Stockholm")
-_SPORT_LABEL = {"nba": "🏀 NBA", "tennis": "🎾 Tennis"}
+_SPORT_LABEL = {"nba": "🏀 NBA", "tennis": "🎾 Tennis", "props": "🎯 Props"}
 _STATUS_ICON = {"WON": "✅", "LOST": "❌", "VOID": "↩️"}
 
 
@@ -34,7 +34,7 @@ def build_summary(db: DatabaseManager, now: Optional[datetime] = None) -> str:
     rows = db.get_recent_analyzed_matches(limit=2000)
     lines = [f"📊 BettMoto – {today.day}/{today.month}"]
     any_activity = False
-    for sport in ("nba", "tennis"):
+    for sport in ("nba", "tennis", "props"):
         real = [r for r in rows if r["sport"] == sport and not r.get("is_shadow")]
         settled_y = [r for r in real if r["status"] in _STATUS_ICON
                      and (start := parse_utc(r.get("start_time"))) is not None
