@@ -169,7 +169,64 @@ class TennisLineModel:
         return win, push
 
 
-def build_tennis_line_model(p_serve_a: float, p_serve_b: float, best_of: int, target_prob_a: float) -> TennisLineModel:
-    """Kalibrera mot modellens slutliga h2h-sannolikhet (se moduldocstring) och räkna fördelningen."""
+def build_tennis_line_model(p_serve_a: float, p_serve_b: float, best_of: int, target_prob_a: float,
+                            form_sd: float = 0.0) -> TennisLineModel:
+    """Kalibrera mot modellens slutliga h2h-sannolikhet (se moduldocstring) och räkna fördelningen.
+    `form_sd` > 0 lägger på dagsform (se _build_with_day_form / TOUR_FORM_SD) - i drift alltid
+    TOUR_FORM_SD[tur]; 0 = ren i.i.d.-modell (bevisat för jämn, används bara i tester/backtest)."""
+    if form_sd > 0.0:
+        return _build_with_day_form(p_serve_a, p_serve_b, best_of, target_prob_a, form_sd)
     pa, pb = calibrate_serve_probabilities(p_serve_a, p_serve_b, best_of, target_prob_a)
     return TennisLineModel(distribution=match_outcome_distribution(pa, pb, best_of), p_serve_a=pa, p_serve_b=pb)
+
+
+# ---------------------------------------------------------------- dagsform (2026-11-30)
+# Walk-forward mot ~2 400 riktiga ATP/WTA-matcher (src/backtest/tennis_lines_backtest.py) visade att
+# den rena i.i.d.-modellen gör matcherna för JÄMNA: 45.5 % tresetare mot verkliga 34 %, 10.4 games/set
+# mot 9.9 - och därmed 1.8-2.7 games för hög total. Orsaken är känd: spelare har dagsform - den som
+# har sin dag dominerar hela matchen. Modelleras som en slumpmässig förskjutning x ~ N(0, form_sd) av
+# styrkeskillnaden (p_a + x, p_b - x) PER MATCH; fördelningen blir ett viktat snitt över x
+# (Gauss-Hermite-kvadratur, 7 noder - exakt för polynom upp till grad 13, mer än nog här), och
+# grundskillnaden d kalibreras så att SNITTETS matchvinst fortfarande exakt = h2h-sannolikheten.
+#
+# UPPMÄTT, inte gissad: form_sd skattad på den äldre halvan av 1 205 ATP- / 1 190 WTA-matcher (walk-
+# forward), validerad på den nyare halvan - där förbättrades ALLA strikt korrekta mått: total-bias
+# -2.59 -> +0.14 (ATP) / -1.67 -> +0.25 (WTA), RMSE 7.31 -> 6.89 / 5.84 -> 5.61, log-score för
+# exakt total 3.279 -> 3.152 / 3.063 -> 3.014, för marginal 3.032 -> 2.868 / 2.966 -> 2.898,
+# kalibrering "45 % över" gav 45 % / 49 % (förut 30 % / 27 %). En alternativ rättning (sänka båda
+# serve-sannolikheterna) testades först och FÖRKASTADES - den nådde inte bias 0 ens vid orimliga värden.
+# Uppdatera: python -m src.backtest.tennis_lines_backtest --tour atp|wta
+TOUR_FORM_SD: dict[str, float] = {"atp": 0.0502, "wta": 0.0423}
+FORM_NODES: int = 7
+FORM_CALIBRATION_ITERATIONS: int = 32     # 2^-32 av intervallet - långt under betydelse
+
+
+def _form_nodes(form_sd: float) -> list[tuple[float, float]]:
+    from numpy.polynomial.hermite_e import hermegauss
+    x, w = hermegauss(FORM_NODES)
+    w = w / w.sum()
+    return [(form_sd * float(xi), float(wi)) for xi, wi in zip(x, w)]
+
+
+def _clip(p: float) -> float:
+    return min(P_SERVE_MAX, max(P_SERVE_MIN, p))
+
+
+def _build_with_day_form(p_serve_a: float, p_serve_b: float, best_of: int, target_prob_a: float,
+                         form_sd: float) -> TennisLineModel:
+    nodes = _form_nodes(form_sd)
+
+    def mix_prob(d: float) -> float:
+        return sum(w * markov_match_win_probability(_clip(p_serve_a + d + x), _clip(p_serve_b - d - x), best_of)
+                   for x, w in nodes)
+
+    lo, hi = -0.9, 0.9          # matchvinsten är monoton i d (varje term är det); klippning håller p giltiga
+    for _ in range(FORM_CALIBRATION_ITERATIONS):
+        mid = (lo + hi) / 2.0
+        lo, hi = (mid, hi) if mix_prob(mid) < target_prob_a else (lo, mid)
+    d = (lo + hi) / 2.0
+    dist: dict[tuple[int, int, bool], float] = defaultdict(float)
+    for x, w in nodes:
+        for k, p in match_outcome_distribution(_clip(p_serve_a + d + x), _clip(p_serve_b - d - x), best_of).items():
+            dist[k] += w * p
+    return TennisLineModel(distribution=dict(dist), p_serve_a=_clip(p_serve_a + d), p_serve_b=_clip(p_serve_b - d))

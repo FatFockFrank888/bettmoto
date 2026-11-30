@@ -121,7 +121,7 @@ from src.models.nba_injuries import (
     estimate_team_adjustment, split_by_availability,
 )
 from src.models.nba_regression import RegressionParams
-from src.models.tennis_lines import build_tennis_line_model
+from src.models.tennis_lines import TOUR_FORM_SD, build_tennis_line_model
 from src.models.tennis_model import TennisPlayerInputs, predict_tennis_match
 from src.sheets_sync.webhook_sender import confirm_and_publish, record_shadow, suggest_bet
 from src.utils.entity_resolver import normalize_name, resolve_nba_team, resolve_tennis_player
@@ -450,7 +450,10 @@ def mode_live_tennis(
                     counts["skipped_no_odds"] += 1
                     continue
 
-                line_model = build_tennis_line_model(result.p_serve_a, result.p_serve_b, best_of, result.model_prob_a)
+                # Dagsform (uppmätt per tur, se tennis_lines.TOUR_FORM_SD) - utan den överskattade
+                # modellen totalen med ~2 games i walk-forward-testet mot riktiga matcher.
+                line_model = build_tennis_line_model(result.p_serve_a, result.p_serve_b, best_of, result.model_prob_a,
+                                                     form_sd=TOUR_FORM_SD[tour])
                 names = {"a": name_a, "b": name_b}
                 games = {"a": tennis_recent_games(json.loads(row_a.get("recent_matches_json") or "[]"), best_of),
                          "b": tennis_recent_games(json.loads(row_b.get("recent_matches_json") or "[]"), best_of)}

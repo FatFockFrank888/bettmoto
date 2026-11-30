@@ -216,3 +216,28 @@ def test_calibration_moves_handicap_in_the_direction_of_h2h():
 def test_calibration_unreachable_target_clamps_to_bounds_without_crashing():
     ca, cb = calibrate_serve_probabilities(0.90, 0.10, 3, 0.999999)
     assert 0.05 <= cb <= 0.95 and 0.05 <= ca <= 0.95
+
+
+# ================================================================ dagsform (tennis)
+def test_day_form_preserves_h2h_exactly_and_sums_to_one():
+    from src.models.tennis_lines import TOUR_FORM_SD
+    for best_of, target in ((3, 0.62), (5, 0.71), (3, 0.35)):
+        m = build_tennis_line_model(0.66, 0.62, best_of, target, form_sd=TOUR_FORM_SD["atp"])
+        assert m.p_match_a == pytest.approx(target, abs=1e-6)
+        assert sum(m.distribution.values()) == pytest.approx(1.0, abs=1e-12)
+
+
+def test_day_form_makes_matches_less_even_fewer_games_more_straight_sets():
+    """Walk-forward-fyndet: i.i.d.-modellen ger för många tresetare och games. Mer dagsform ->
+    monotont färre förväntade games (och lägre P(över)), vid oförändrad matchvinst."""
+    games = [build_tennis_line_model(0.64, 0.61, 3, 0.58, form_sd=s).expected_total_games
+             for s in (0.0, 0.02, 0.04, 0.06)]
+    assert games == sorted(games, reverse=True) and games[0] - games[-1] > 1.0
+    m0 = build_tennis_line_model(0.64, 0.61, 3, 0.58)
+    m1 = build_tennis_line_model(0.64, 0.61, 3, 0.58, form_sd=0.05)
+    assert m1.total_probs("over", 21.5)[0] < m0.total_probs("over", 21.5)[0]
+
+
+def test_tour_form_sd_values_are_the_validated_ones():
+    from src.models.tennis_lines import TOUR_FORM_SD
+    assert TOUR_FORM_SD == {"atp": 0.0502, "wta": 0.0423}

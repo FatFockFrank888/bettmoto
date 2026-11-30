@@ -244,6 +244,15 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   fördelen > 2 SE). Visas under Bokföring och i den dagliga Telegram-sammanfattningen. Detta är det
   snabba beviset (hundratals linjer/vecka) för om modellen slår marknaden, inte de få lagda spelen.
 
+## 13. TENNIS: DAGSFORM I GAMES-MODELLEN (2026-11-30, validerad före säsongsstart)
+- Walk-forward mot ~2 400 riktiga Sackmann-matcher (`src/backtest/tennis_lines_backtest.py`):
+  den rena i.i.d.-modellen gav 45.5 % tresetare (verkligt 34 %), 10.4 games/set (9.9) och därmed
+  1.8-2.7 games för hög total. Rättat med DAGSFORM: styrkeskillnaden varierar per match,
+  x ~ N(0, form_sd), Gauss-Hermite 7 noder, matchvinsten kalibreras fortfarande exakt mot h2h.
+- `tennis_lines.TOUR_FORM_SD = {"atp": 0.0502, "wta": 0.0423}` - skattat på äldre halvan,
+  validerat på nyare: alla strikt korrekta mått bättre (se modulkommentaren). En sänkning av
+  serve-sannolikheterna testades först och förkastades. main.py använder TOUR_FORM_SD[tur].
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.
