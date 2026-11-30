@@ -6,6 +6,7 @@ name: Kolla Telegram-knapptryck
 # GitHubs egen rekommendation mot köbildning). Sajtens "Ta spelet"-knapp är opåverkad och förblir
 # nästan direkt (repository_dispatch, se bet-taken.yml).
 on:
+  # Schemat omregistrerat 2026-11-30 (GitHub hade inte startat det - se CLAUDE.md sektion 6).
   schedule:
     - cron: "2,7,12,17,22,27,32,37,42,47,52,57 * * * *"
   workflow_dispatch: {}

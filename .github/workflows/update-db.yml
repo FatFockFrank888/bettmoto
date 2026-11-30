@@ -2,6 +2,7 @@ name: Daglig databasuppdatering
 
 # FAS 7: en gång/dag - uppdaterar spelarstatistik, turneringsunderlag och NBA-ligasnitt.
 on:
+  # Schemat omregistrerat 2026-11-30 (GitHub hade inte startat det - se CLAUDE.md sektion 6).
   schedule:
     - cron: "13 6 * * *"
   workflow_dispatch: {}

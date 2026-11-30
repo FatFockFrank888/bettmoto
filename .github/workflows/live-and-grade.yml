@@ -4,6 +4,7 @@ name: Live analys + gradering
 # för att undvika köbildning vid :00/:30). Respekterar Live Tennis API:s gräns på 100 anrop/dag
 # (2 anrop/körning x 48 körningar/dag = 96, under gränsen med marginal).
 on:
+  # Schemat omregistrerat 2026-11-30 (GitHub hade inte startat det - se CLAUDE.md sektion 6).
   schedule:
     - cron: "7,37 * * * *"
   workflow_dispatch: {}
