@@ -102,7 +102,7 @@ def player_status(espn_id: str, name: str, injured: list[InjuredPlayer], game_da
 
 
 def new_rotation_absences(injured: list[InjuredPlayer], games_of: Callable[[str], Optional[list[PlayerGame]]],
-                          start: datetime) -> list[str]:
+                          start: datetime) -> list[tuple[str, str]]:
     """Lagkamrater som är Out, hade rotationsminuter och spelade nyligen - deras frånvaro finns inte i
     lagkamraternas historik än, så modellen skulle missa omfördelningen."""
     out = []
@@ -113,7 +113,7 @@ def new_rotation_absences(injured: list[InjuredPlayer], games_of: Callable[[str]
         recent = [g for g in games if start - g.date <= timedelta(days=NEW_ABSENCE_DAYS)]
         last10 = games[-10:]
         if recent and last10 and sum(g.minutes for g in last10) / len(last10) >= ROTATION_MIN:
-            out.append(p.name)
+            out.append((p.name, p.espn_id))
     return out
 
 
@@ -148,8 +148,13 @@ def _series(history: list[PlayerGame], market: str, line: float) -> dict:
 
 
 def evaluate_game(game: GameInputs, project: Callable, games_of: Callable[[str], Optional[list[PlayerGame]]],
-                  bankroll_sek: float, now: datetime) -> tuple[list[DecisionResult], list[dict], dict[str, str], dict]:
-    """(beslut för båda sidor av varje linje, modell-mot-marknad-rader, {match_id: skuggskäl}, räknare)."""
+                  bankroll_sek: float, now: datetime, adjust: Optional[Callable] = None,
+                  ) -> tuple[list[DecisionResult], list[dict], dict[str, str], dict]:
+    """(beslut för båda sidor av varje linje, modell-mot-marknad-rader, {match_id: skuggskäl}, räknare).
+
+    `adjust(history, {namn: gamelog}, as_of) -> TeammateAdjustment` (nba_model.teammate_adjustment):
+    lagkamraters frånvaro. En KVANTIFIERAD justering ger ett vanligt beslut (med riskflagga); en
+    frånvaro som inte går att mäta (för få matcher utan honom) förblir skuggspel ("teammate_out")."""
     from src.props.nba_model import PropContext, rest_days_before
     counts = {"lines": len(game.lines), "unmatched_player": 0, "out": 0, "no_projection": 0, "evaluated": 0,
               "out_ids": set(), "unpriced_ids": set()}
@@ -176,8 +181,22 @@ def evaluate_game(game: GameInputs, project: Callable, games_of: Callable[[str],
             position = next((r.position for r in game.rosters.get(side, []) if r.player_id == pid), None)
             ctx = PropContext(as_of=game.start, home=side == "home", team_id=str(team["id"]), opp_id=str(opp["id"]),
                               rest_days=rest_days_before(history, game.start), position=position)
-            proj_cache[pid] = (project(history, ctx) if history else None, history, team)
-        proj, history, team = proj_cache[pid]
+            adj = None
+            absent = {name: games_of(aid) or [] for name, aid in teammate_out[side] if aid != pid}
+            if absent and adjust is not None and history:
+                try:
+                    adj = adjust(history, absent, game.start, team_id=str(team["id"]))
+                except Exception:
+                    log.exception("Lagkamratsjustering misslyckades för %s - behandlas som ej kvantifierad.", ln.player)
+                    adj = None
+            # Justeringen används ALLTID (även populationsbaserad - den förbättrade prognosen i walk-forward-
+            # testet); men bara en för spelaren själv MÄTT effekt får ge riktiga spel (se shadow_reason).
+            if history and adj is not None:
+                proj = project(history, ctx, adjustment=adj)
+            else:
+                proj = project(history, ctx) if history else None
+            proj_cache[pid] = (proj, history, team, adj, bool(absent))
+        proj, history, team, adj, has_absence = proj_cache[pid]
         p_over = proj.p_over(ln.market, ln.line) if proj is not None else None
         if p_over is None or not (0.0 < p_over < 1.0):
             counts["no_projection"] += 1
@@ -189,7 +208,9 @@ def evaluate_game(game: GameInputs, project: Callable, games_of: Callable[[str],
         mean, sd = proj.mean(ln.market), proj.sd(ln.market)
         analysis = {"participants": [{"name": ln.player, "logo": ef.nba_logo_url(team.get("abbr"))}],
                     "context": {"tournament": game.name, "surface": label, "best_of": "–"},
-                    "expected": {f"Förväntat {label} (modell)": round(mean, 1), "Spridning (SD)": round(sd, 1)},
+                    "expected": {f"Förväntat {label} (modell)": round(mean, 1), "Spridning (SD)": round(sd, 1),
+                                 **({"Minuter, justering för frånvaro": round(adj.minutes_delta, 1)}
+                                    if adj is not None and has_absence else {})},
                     "series": [_series(history, ln.market, ln.line)], "unit": label,
                     "prices": [{"bookmaker": b, "odds": o} for b, o, _u in ln.prices], "n_bookmakers": ln.n_books,
                     "player_espn_id": pid, "game_id": game.match_id}
@@ -200,8 +221,16 @@ def evaluate_game(game: GameInputs, project: Callable, games_of: Callable[[str],
         flags = []
         if status == "questionable":
             flags.append(f"{ln.player}: osäker inför matchen")
-        if teammate_out[side]:
-            flags.append(f"Ny frånvaro i laget: {', '.join(teammate_out[side])}")
+        if has_absence:
+            names = ", ".join(n for n, a in teammate_out[side] if a != pid)
+            if adj is not None and adj.quantified:
+                flags.append(f"Ny frånvaro i laget: {names} - justerat ur {adj.n_without} matcher utan "
+                             f"(minuter {adj.minutes_delta:+.1f})")
+            elif adj is not None:
+                flags.append(f"Ny frånvaro i laget: {names} - uppskattad ur ligans snitt (minuter {adj.minutes_delta:+.1f}),"
+                             " bara skuggspel")
+            else:
+                flags.append(f"Ny frånvaro i laget: {names} - kunde inte justeras (bara skuggspel)")
         for pick, p, price, book in (("Over", p_over, ln.over_price, ln.over_book), ("Under", 1 - p_over, ln.under_price, ln.under_book)):
             books = [b for b, o, u in ln.prices if (o if pick == "Over" else u) == price] or [book]
             sel = f"{ln.player} {'över' if pick == 'Over' else 'under'} {ln.line:g} {label}"
@@ -216,7 +245,7 @@ def evaluate_game(game: GameInputs, project: Callable, games_of: Callable[[str],
             decisions.append(_stake_cap(d, bankroll_sek))
             if status == "questionable":
                 shadow_reason[match_id] = "questionable"
-            elif teammate_out[side]:
+            elif has_absence and not (adj is not None and adj.quantified):
                 shadow_reason[match_id] = "teammate_out"
     return decisions, snapshots, shadow_reason, counts
 

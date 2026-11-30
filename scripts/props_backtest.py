@@ -4,6 +4,10 @@
     python -X utf8 scripts/props_backtest.py --fit      # skatta om alla hyperparametrar på
                                                         # träningsdelen först (och skriv ut dem)
     python -X utf8 scripts/props_backtest.py --on train # rapportera på träningsdelen i stället
+    python -X utf8 scripts/props_backtest.py --teammates          # lagkamraters frånvaro: modellen
+                                                        # med/utan teammate_adjustment på frånvaromatcherna
+    python -X utf8 scripts/props_backtest.py --teammates --fit-teammates  # skatta TeammateParams på
+                                                        # träningsdelen först
 
 Träning = speldagar före backtest.SPLIT_DATE, test = från och med. Hyperparametrarna i
 nba_model.DEFAULT_PARAMS är de som --fit gav på träningsdelen, så standardkörningen är ärlig
@@ -64,11 +68,81 @@ def report(summary: dict, title: str, show_calib: bool) -> None:
                       f"low10 {q['low10']:.3f} high10 {q['high10']:.3f}")
 
 
+def _tm_report(summary: dict, title: str, show_calib: bool) -> None:
+    print(f"\n=== {title} ===")
+    if "minutes" in summary:
+        m = summary["minutes"]
+        print(f"Minuter (CRPS, lägre = bättre): n {m['n']}, utan justering {m['base']:.4f}, med {m['adj']:.4f}, "
+              f"skillnad {m['d']:+.4f} +- {m['se']:.4f} ({m['d'] / m['se']:+.1f} SE); snitt minutändring "
+              f"{m['mean_delta']:+.2f}")
+    print(f"{'marknad':6} {'n':>6} {'dagar':>5} | {'LL utan':>8} {'LL med':>8} {'dLL':>8} {'SE':>7} {'z':>5} | "
+          f"{'Br utan':>8} {'Br med':>8} {'dBr':>8} {'SE':>7}")
+    for mk, r in summary.items():
+        if mk == "minutes":
+            continue
+        print(f"{mk:6} {r['n']:6d} {r['n_days']:5d} | {r['base']['logloss']:8.4f} {r['adj']['logloss']:8.4f} "
+              f"{r['d_logloss']:+8.4f} {r['se_logloss']:7.4f} {r['d_logloss'] / r['se_logloss']:+5.1f} | "
+              f"{r['base']['brier']:8.4f} {r['adj']['brier']:8.4f} {r['d_brier']:+8.4f} {r['se_brier']:7.4f}")
+    if show_calib:
+        print("\nPIT (perfekt: cov80 0.80, low10/high10 0.10) och kalibrering, utan -> med justering:")
+        for mk, r in summary.items():
+            if "pit" not in r:
+                continue
+            a, b = r["pit"]["base"], r["pit"]["adj"]
+            print(f"  {mk:5} cov80 {a['cov80']:.3f} -> {b['cov80']:.3f}  low10 {a['low10']:.3f} -> {b['low10']:.3f}  "
+                  f"high10 {a['high10']:.3f} -> {b['high10']:.3f}  chi2 {a['chi2']:.1f} -> {b['chi2']:.1f}")
+            for m in ("base", "adj"):
+                print(f"        {m:4} {_calib_line(r['calibration'][m])}")
+
+
+def teammates_main(args, players: dict, train: list, test: list, priors) -> None:
+    params = M.DEFAULT_PARAMS
+    absences = B.absence_index(players)
+    if args.fit_teammates:
+        print("\nSkattar TeammateParams på träningsdelen ...")
+        params, _ = B.fit_teammate_params(players, train, priors, params, absences)
+        print(f"\nSkattade TeammateParams:\n{params.teammate}")
+    targets = test if args.on == "test" else train
+    ab_t = [t for t in targets if absences.get((t.pid, t.game.game_id))]
+    other = [t for t in targets if not absences.get((t.pid, t.game.game_id))]
+    print(f"\n{args.on.upper()}: {len(ab_t)} frånvaromål (minst en rotationslagkamrat >= {B.ROTATION_MIN:g} min "
+          f"saknas), {len(other)} övriga")
+    ev = B.evaluate_teammates(players, ab_t, priors, params, absences)
+    n_q = sum(ev.crps_quant)
+    print(f"Utvärderade: {len(ev.crps_day)} ({n_q} kvantifierade, {len(ev.crps_day) - n_q} ej kvantifierade)")
+    _tm_report(B.summarize_teammates(ev, (0,)), f"{args.on.upper()} frånvaromål: linje = floor(median L10) + 0.5", True)
+    _tm_report(B.summarize_teammates(ev, (-2, -1, 1, 2)), f"{args.on.upper()} frånvaromål: linjer +-1 och +-2", False)
+    for flag, lab in ((True, "kvantifierade"), (False, "ej kvantifierade")):
+        _tm_report(B.summarize_teammates(ev, (0,), only=flag), f"{args.on.upper()} frånvaromål, bara {lab}", False)
+    # Övriga mål: ingen frånvaro -> anroparen skickar ingen justering (None). Kontroll att även en
+    # neutral justering (inga frånvarande) ger EXAKT samma sannolikheter som None.
+    max_diff, n_chk = 0.0, 0
+    for t in other:
+        hist = players[t.pid]["games"][:t.idx]
+        pri = priors.get(t.day, params)
+        if pri is None:
+            continue
+        a = M.project_player(hist, t.ctx, pri, params)
+        if a is None:
+            continue
+        b = M.project_player(hist, t.ctx, pri, params,
+                             adjustment=M.teammate_adjustment(hist, {}, t.ctx.as_of, params, team_id=t.ctx.team_id))
+        n_chk += 1
+        for mk in M.MARKETS:
+            ln = B.base_line(hist, mk)
+            max_diff = max(max_diff, abs(a.p_over(mk, ln) - b.p_over(mk, ln)))
+    print(f"\nÖvriga mål: {n_chk} kontrollerade, största skillnad i P(över) None mot neutral justering = {max_diff:.1e} "
+          f"(modellen är oförändrad där - samma siffror som standardrapporten för dessa mål)")
+    print(f"\nModellversion {M.MODEL_VERSION}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--fit", action="store_true", help="skatta om hyperparametrarna på träningsdelen")
     ap.add_argument("--on", choices=("test", "train"), default="test")
     ap.add_argument("--max-fetches", type=int, default=B.MAX_FETCHES)
+    ap.add_argument("--teammates", action="store_true", help="utvärdera lagkamraters frånvaro (teammate_adjustment)")
+    ap.add_argument("--fit-teammates", action="store_true", help="skatta TeammateParams på träningsdelen först")
     args = ap.parse_args()
     logging.basicConfig(level=logging.WARNING)
     t0 = time.time()
@@ -82,6 +156,9 @@ def main() -> None:
     print(f"Träning: {len(train)} spelarmatcher ({len({t.day for t in train})} speldagar) före {B.SPLIT_DATE}; "
           f"test: {len(test)} ({len({t.day for t in test})} speldagar)")
     priors = B.PriorsCache(players)
+    if args.teammates:
+        teammates_main(args, players, train, test, priors)
+        return
     params = M.DEFAULT_PARAMS
     if args.fit:
         print("\nSkattar hyperparametrar på träningsdelen ...")

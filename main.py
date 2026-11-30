@@ -1041,7 +1041,7 @@ def mode_live_props(
     stoppar aldrig resten; en saknad källa (Kambi, skadelistor) ger ingen analys alls - och därmed
     heller ingen indragning (ett avbrott är inget bevis mot ett spel)."""
     from src.props import pipeline as pp
-    from src.props.nba_model import project_player
+    from src.props.nba_model import project_player, teammate_adjustment
     from src.props.nba_stats import cached_player_games
     now = now or datetime.now(timezone.utc)
     counts: dict[str, int] = {"games": 0, "lines": 0, "evaluated": 0, "unmatched_player": 0, "suggested": 0,
@@ -1101,7 +1101,8 @@ def mode_live_props(
                                  home={"id": home["id"], "name": home["name"], "abbr": home.get("abbr")},
                                  away={"id": away["id"], "name": away["name"], "abbr": away.get("abbr")},
                                  lines=lines, rosters=rosters, injuries=injuries)
-            decisions, snapshots, reasons, gc = pp.evaluate_game(game, project_player, games_of, bankroll_sek, now)
+            decisions, snapshots, reasons, gc = pp.evaluate_game(game, project_player, games_of, bankroll_sek, now,
+                                                                 adjust=teammate_adjustment)
             counts["games"] += 1
             for k in ("lines", "evaluated", "unmatched_player"):
                 counts[k] += gc.get(k, 0)

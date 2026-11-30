@@ -226,3 +226,37 @@ def test_player_missing_from_finished_box_is_void(tmp_path):
                  "boxscore": {"players": [{"statistics": [{"labels": ["MIN", "PTS", "REB", "AST", "3PT"], "athletes": []}]}]}}
     assert grade_props(db, now=START + timedelta(hours=3), fetch=lambda u: empty_box)["void"] == 1
     assert db.get_match("g1:10", "prop_pts", sh.selection)["status"] == "VOID"
+
+
+def test_teammate_absence_quantified_is_normal_bet_unquantified_stays_shadow():
+    from types import SimpleNamespace
+    seen = []
+
+    def project(h, c, adjustment=None):
+        seen.append(adjustment)
+        return FakeProj(0.56)
+
+    out = {"home": [InjuredPlayer(name="Aaron Gordon", espn_id="11", status="Out", return_date=None)]}
+    calls = []
+
+    def adjust(history, absent, as_of, team_id=None):
+        calls.append((sorted(absent), as_of, team_id))
+        return SimpleNamespace(quantified=True, minutes_delta=3.5, n_without=7, rate_mult={}, notes=())
+
+    ds, _s, reasons, _c = pp.evaluate_game(_game([_line()], out), project, _history, 100000, NOW, adjust=adjust)
+    assert calls == [(["Aaron Gordon"], START, "7")] and seen[-1].minutes_delta == 3.5
+    assert reasons == {}                                       # kvantifierad -> vanligt beslut
+    over = next(d for d in ds if d.pick == "Over")
+    assert over.analysis["expected"]["Minuter, justering för frånvaro"] == 3.5
+    assert any("justerat ur 7 matcher" in f for f in over.risk_flags)
+
+    unq = lambda h, a, t, team_id=None: SimpleNamespace(quantified=False, minutes_delta=2.0, n_without=1, rate_mult={}, notes=())
+    seen.clear()
+    _ds, _s, reasons, _c = pp.evaluate_game(_game([_line()], out), project, _history, 100000, NOW, adjust=unq)
+    # Populationsbaserad justering används i sannolikheten, men inga riktiga spel på den -> skugga
+    assert reasons == {"g1:10": "teammate_out"} and seen[-1].minutes_delta == 2.0
+
+    def boom(*a, **k):
+        raise RuntimeError("x")
+    _ds, _s, reasons, counts = pp.evaluate_game(_game([_line()], out), project, _history, 100000, NOW, adjust=boom)
+    assert reasons == {"g1:10": "teammate_out"} and counts["evaluated"] == 1    # fel fäller aldrig analysen

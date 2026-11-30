@@ -346,6 +346,14 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   ESPN-trupper (rapidfuzz >= 88 %).
 - **Modell**: `nba_model.py` (minuter x takt, empirisk Bayes, skattad överdispersion, korrelerade
   kombinationer) - walk-forward-testad i `backtest.py`/`scripts/props_backtest.py`.
+- **Lagkamraters frånvaro** (modell v1.1, 2026-11-30): `nba_model.teammate_adjustment` - spelarens
+  minuter/takt med och utan den frånvarande (bara matcher då han tillhörde laget), krympt mot en
+  populationsprior, skalad efter hur mycket av basprognosen som redan bygger på matcher utan honom.
+  Walk-forward på 3 008 frånvaromatcher: -0.0081 ± 0.0015 log-loss (5.5 SE), alla marknader bättre
+  (reb svagast), kalibreringen klart bättre; övriga matcher exakt oförändrade. v1.1 rättade också
+  delvis poängmarknadernas för smala vänstersvans. Pipeline: justeringen används ALLTID i
+  sannolikheten; riktiga spel bara när effekten är MÄTT för spelaren själv (`quantified`, >= 5
+  matcher med och utan) - populationsbaserad justering = skuggspel ("teammate_out").
 - **Stealth/urval** (`pipeline.py`): förslag bara 30-90 min före start, edge 3.2-10 % (> 10 % =
   anomali), högst 1 per match och 3 per dag, 0.20 Kelly med tak 1 % av bankrullen, bolag växelvis.
   Spelaren Out -> ingen analys; osäker -> skugga; ny rotationsfrånvaro i laget -> skugga.

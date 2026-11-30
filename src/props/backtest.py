@@ -181,7 +181,7 @@ from datetime import date as _date, time as _time
 
 import numpy as np
 from scipy.optimize import brentq
-from scipy.special import betainc, gammaln, pdtr, pdtrc
+from scipy.special import betainc, gammaln, ndtri, pdtr, pdtrc
 from scipy.stats import nbinom
 
 from src.props import nba_model as M
@@ -479,7 +479,19 @@ def nb_loglik(y: np.ndarray, mu: np.ndarray, var: np.ndarray) -> float:
     return float(np.sum(ll))
 
 
+def pnorm_loglik(y: np.ndarray, mu: np.ndarray, var: np.ndarray) -> float:
+    """Summerad log-likelihood för Poisson med normal multiplikator max(1 + c x, golv),
+    c = sqrt(exp(var) - 1) (samma varians som de andra familjerna; Gauss-Hermite, 32 noder)."""
+    c = np.sqrt(np.expm1(var))[:, None]
+    lam = np.maximum(mu[:, None] * np.maximum(1.0 + c * _GH_X[None, :], M.NORMAL_FLOOR), 1e-12)
+    logp = y[:, None] * np.log(lam) - lam - gammaln(y + 1)[:, None]
+    mx = logp.max(axis=1, keepdims=True)
+    return float(np.sum(mx[:, 0] + np.log(np.exp(logp - mx) @ _GH_W)))
+
+
 def family_loglik(family: str, y: np.ndarray, mu: np.ndarray, var: np.ndarray) -> float:
+    if family == "normal":
+        return pnorm_loglik(y, mu, var)
     return nb_loglik(y, mu, var) if family == "gamma" else pln_loglik(y, mu, var)
 
 
@@ -517,7 +529,7 @@ SIGMA_GRID = np.arange(0.0, 0.801, 0.02)
 POWER_GRID = (1.0, 1.25, 1.5, 1.75, 2.0)
 
 
-FAMILIES = ("lognormal", "gamma")
+FAMILIES = ("lognormal", "gamma", "normal")
 
 
 def best_noise(s: str, y: np.ndarray, mu: np.ndarray, ev: np.ndarray, ref: np.ndarray,
@@ -563,13 +575,40 @@ def fit_latent_corr(players: dict, targets: list[Target], priors: PriorsCache,
                     return float(np.sum(ma * mb * (np.exp(rho * sa * sb) - 1.0))) - obs
                 rho = brentq(f, -0.99, 0.99) if f(-0.99) < 0 < f(0.99) else (0.99 if f(0.99) < 0 else -0.99)
             else:
-                # Gamma-multiplikatorer via Gauss-copula: Cov(Ga, Gb) ~ rho ca cb (approximation;
-                # copulans rho och Pearson-korrelationen sammanfaller nästan vid måttlig skevhet).
+                # Gamma/normal-multiplikatorer via Gauss-copula: Cov(Ga, Gb) ~ rho ca cb (exakt för
+                # två normala bortsett från golvet; approximation för gamma, där copulans rho och
+                # Pearson-korrelationen nästan sammanfaller vid måttlig skevhet).
                 ca, cb = np.sqrt(np.expm1(sa ** 2)), np.sqrt(np.expm1(sb ** 2))
                 den = float(np.sum(ma * mb * ca * cb))
                 rho = float(np.clip(obs / den, -0.99, 0.99)) if den > 0 else 0.0
             c[i, j] = c[j, i] = round(rho, 3)
     return tuple(tuple(float(v) for v in row) for row in c)
+
+
+def fit_minutes_rate_corr(players: dict, targets: list[Target], priors: PriorsCache,
+                          params: M.ModelParams) -> dict[str, float]:
+    """Latent korrelation rho_s mellan minuternas överraskning och slagets matchmultiplikator,
+    momentmetoden: z_m = normalpoängen av minuternas PIT (andelen minutdrag under utfallet),
+    e_s = y_s - takt x faktiska minuter. Till första ordningen är E[e_s | z_m] = mu_s c_s rho_s z_m
+    (c_s = multiplikatorns SD), så rho_s = sum(e_s z_m) / sum(mu_s c_s z_m^2)."""
+    num = {s: 0.0 for s in M.STATS}
+    den = {s: 0.0 for s in M.STATS}
+    for t in targets:
+        pri = priors.get(t.day, params)
+        hist = [g for g in players[t.pid]["games"][:t.idx] if g.minutes > 0]
+        mp = M._minutes_part(hist, t.ctx, pri, params) if pri else None
+        if mp is None:
+            continue
+        zm = float(ndtri(np.clip(np.mean(mp.draws < t.game.minutes), 1e-3, 1 - 1e-3)))
+        for s in M.STATS:
+            r, v = M._rate_part(hist, t.ctx, pri, params, s)
+            var = float(M.game_noise_var(params, s, r * mp.mu_normal)) + v / r ** 2
+            if var >= 1.0:      # nästan-noll-takt: enorm relativ osäkerhet, styr inte skattningen
+                continue
+            mu = r * t.game.minutes
+            num[s] += (int(getattr(t.game, s)) - mu) * zm
+            den[s] += mu * _math.sqrt(_math.expm1(var)) * zm * zm
+    return {s: round(float(np.clip(num[s] / den[s], -0.9, 0.9)), 3) if den[s] > 0 else 0.0 for s in M.STATS}
 
 
 def fit_params(players: dict, train: list[Target], priors: PriorsCache, log_fn=print) -> tuple[M.ModelParams, dict]:
@@ -619,4 +658,324 @@ def fit_params(players: dict, train: list[Target], priors: PriorsCache, log_fn=p
             p, ll0 = cand, ll1
     p = _replace(p, latent_corr=fit_latent_corr(players, train, priors, p))
     log_fn(f"  latent korrelation {p.latent_corr}")
+    p = _replace(p, minutes_rate_corr=fit_minutes_rate_corr(players, train, priors, p))
+    log_fn(f"  korrelation minuter-takt {dict(p.minutes_rate_corr)}")
+    return p, notes
+
+
+# ------------------------------------------------------------- lagkamraters frånvaro (test)
+#
+# Frånvaromatcher: en målspelarmatch där minst en av lagets ANDRA datasetspelare med
+# >= ROTATION_MIN minuter i snitt (hans 10 senaste matcher före matchen, samma regel som
+# pipeline.ROTATION_MIN) inte spelade, trots att han tillhörde laget (hans första..sista match för
+# laget den säsongen, hela datat - i drift är det skadelistan som säger att han hör till laget och
+# saknas). Bara datasetets 6 spelare per lag syns: en frånvarande 7:e man räknas inte, så en del
+# "övriga" matcher har i själva verket en frånvaro som modellen inte ser (dokumenterad begränsning).
+
+from bisect import bisect_left as _bisect_left
+
+ROTATION_MIN = 20.0
+ROTATION_LAST = 10
+
+
+def absence_index(players: dict) -> dict[tuple[str, str], list[str]]:
+    """(pid, game_id) -> frånvarande rotationslagkamrater (pid), se ovan."""
+    info = {}
+    by_team: dict[str, set[str]] = {}
+    for pid, p in players.items():
+        gs = p["games"]
+        info[pid] = (M.tenures(gs), {g.game_id for g in gs}, [g.date for g in gs],
+                     np.cumsum([0.0] + [g.minutes for g in gs]))
+        for g in gs:
+            by_team.setdefault(g.team_id, set()).add(pid)
+    out: dict[tuple[str, str], list[str]] = {}
+    for pid, p in players.items():
+        for g in p["games"]:
+            ab = []
+            for a in sorted(by_team.get(g.team_id, ())):
+                if a == pid:
+                    continue
+                ten, gids, dates, cum = info[a]
+                iv = ten.get((g.team_id, M.season_of(g.date)))
+                if iv is None or not (iv[0] <= g.date <= iv[1]) or g.game_id in gids:
+                    continue
+                j = _bisect_left(dates, g.date)          # hans matcher strikt före
+                k = min(ROTATION_LAST, j)
+                if k and (cum[j] - cum[j - k]) / k >= ROTATION_MIN:
+                    ab.append(a)
+            if ab:
+                out[(pid, g.game_id)] = ab
+    return out
+
+
+def teammate_pairs(players: dict, before: datetime, params: M.ModelParams) -> list[dict]:
+    """Ett par (målspelare T, lagkamrat A) per rad, ur matcher STRIKT före `before`: T:s normala
+    minuter och takt med respektive utan A (samma definitioner som nba_model.teammate_adjustment,
+    utan förlängningen till as_of - vid gränsen vet vi inte om A fortfarande hör till laget).
+    Bara par där A hade >= ROTATION_MIN minuter i snitt i med-matcherna, >= min_with med-matcher
+    och >= 1 normal utan-match."""
+    tp = params.teammate
+    G = {pid: [g for g in p["games"] if g.date < before and g.minutes > 0] for pid, p in players.items()}
+    by_team: dict[str, set[str]] = {}
+    for pid, gs in G.items():
+        for g in gs:
+            by_team.setdefault(g.team_id, set()).add(pid)
+    rows = []
+    for t, gs in G.items():
+        if len(gs) < M.MIN_GAMES:
+            continue
+        mins = np.array([g.minutes for g in gs])
+        normal = mins >= params.short_frac * float(np.median(mins))
+        mates = sorted({a for g in gs for a in by_team.get(g.team_id, ())} - {t})
+        for a in mates:
+            played = {h.game_id: h for h in G[a]}
+            ten = M.tenures(G[a])
+            w = np.array([g.game_id in played and played[g.game_id].team_id == g.team_id for g in gs])
+            it = np.array([(iv := ten.get((g.team_id, M.season_of(g.date)))) is not None and iv[0] <= g.date <= iv[1]
+                           for g in gs])
+            wo = it & np.array([g.game_id not in played for g in gs])
+            nw, nwo = normal & w, normal & wo
+            if w.sum() < tp.min_with or nw.sum() < 2 or nwo.sum() < 1:
+                continue
+            m_a = float(np.mean([played[g.game_id].minutes for g, x in zip(gs, w) if x]))
+            if m_a < ROTATION_MIN:
+                continue
+            a_, b_ = mins[nw], mins[nwo]
+            resid = np.concatenate([a_ - a_.mean(), b_ - b_.mean()])
+            s2 = float(np.sum(resid ** 2) / max(len(resid) - 2, 1))
+            a_win = G[a][-M.PRIOR_WINDOW_GAMES:]
+            a_min = sum(h.minutes for h in a_win)
+            row = {"t": t, "a": a, "n_with": int(w.sum()), "n_without": int(wo.sum()), "m_a": m_a,
+                   "vol_a": {s: sum(int(getattr(h, s)) for h in a_win) / a_min * m_a for s in M.STATS},
+                   "m_t": float(a_.mean()), "d": float(b_.mean() - a_.mean()),
+                   "v": max(s2, 1.0) * (1 / len(a_) + 1 / len(b_)), "lr": {}, "xw": {}, "xwo": {}}
+            for s in M.STATS:
+                xw = float(sum(int(getattr(g, s)) for g, x in zip(gs, w) if x)) + 0.5
+                xwo = float(sum(int(getattr(g, s)) for g, x in zip(gs, wo) if x)) + 0.5
+                row["lr"][s] = _math.log((xwo / mins[wo].sum()) / (xw / mins[w].sum()))
+                row["xw"][s], row["xwo"][s] = xw, xwo
+            rows.append(row)
+    return rows
+
+
+def paule_mandel(y: np.ndarray, v: np.ndarray, X: np.ndarray) -> tuple[np.ndarray, float]:
+    """Slumpeffektsmodell y_i = X_i b + u_i + e_i, u ~ N(0, tau^2), e_i ~ N(0, v_i): tau^2 löses
+    ur sum w_i r_i^2 = k - p (w = 1/(v + tau^2), Paule-Mandel/momentmetoden), b = viktad minsta
+    kvadrat. tau^2 = 0 om spridningen inte överstiger urvalsvariansen."""
+    k, p = X.shape
+
+    def beta_q(t2: float) -> tuple[np.ndarray, float]:
+        w = 1.0 / (v + t2)
+        sw = np.sqrt(w)
+        b = np.linalg.lstsq(X * sw[:, None], y * sw, rcond=None)[0]
+        return b, float(np.sum(w * (y - X @ b) ** 2))
+    b0, q0 = beta_q(0.0)
+    if q0 <= k - p:
+        return b0, 0.0
+    hi = float(np.var(y)) * 10 + 1.0
+    t2 = brentq(lambda t: beta_q(t)[1] - (k - p), 0.0, hi)
+    return beta_q(t2)[0], float(t2)
+
+
+def fit_teammate_priors(players: dict, before: datetime, params: M.ModelParams,
+                        dispersion: dict[str, float]) -> tuple[M.TeammateParams, dict]:
+    """Populationspriorerna i TeammateParams ur träningsdelens par (teammate_pairs)."""
+    rows = teammate_pairs(players, before, params)
+    y = np.array([r["d"] for r in rows])
+    v = np.array([r["v"] for r in rows])
+    X = np.column_stack([np.ones(len(rows)), [r["m_a"] for r in rows], [r["m_t"] for r in rows]])
+    b, t2 = paule_mandel(y, v, X)
+    rate_coef, rate_tau2 = {}, {}
+    for s in M.STATS:
+        ys = np.array([r["lr"][s] for r in rows])
+        vs = np.array([dispersion[s] * (1 / r["xw"][s] + 1 / r["xwo"][s]) for r in rows])
+        Xs = np.column_stack([np.ones(len(rows)), [r["vol_a"][s] for r in rows]])
+        bs, ts = paule_mandel(ys, vs, Xs)
+        rate_coef[s], rate_tau2[s] = (round(float(bs[0]), 5), round(float(bs[1]), 5)), round(float(ts), 5)
+    tp = _replace(params.teammate, minutes_coef=tuple(round(float(x), 4) for x in b), minutes_tau2=round(t2, 3),
+                  rate_coef=rate_coef, rate_tau2=rate_tau2,
+                  rate_dispersion={s: round(float(dispersion[s]), 4) for s in M.STATS})
+    info = {"pairs": len(rows), "mean_d": float(y.mean()), "minutes_coef": tp.minutes_coef, "minutes_tau2": t2,
+            "rate_coef": rate_coef, "rate_tau2": rate_tau2}
+    return tp, info
+
+
+@_dataclass
+class TeammateEval:
+    """Per (frånvaromål, marknad): utfall, linje och P(över) med ("adj") och utan ("base") justering
+    vid varje linjeförskjutning, PIT-gränser, plus minut-CRPS per mål."""
+    market: list[str]
+    day: list[_date]
+    y: list[int]
+    line: list[float]
+    quantified: list[bool]
+    p: dict[str, list[list[float]]]
+    pit: dict[str, list[tuple[float, float]]]
+    crps_day: list[_date]
+    crps_quant: list[bool]
+    crps: dict[str, list[float]]
+    deltas: list[float]
+
+
+TM_MODELS = ("adj", "base")
+
+
+def evaluate_teammates(players: dict, targets: list[Target], priors: PriorsCache, params: M.ModelParams,
+                       absences: dict[tuple[str, str], list[str]], base_params: Optional[M.ModelParams] = None,
+                       with_base: bool = True) -> TeammateEval:
+    """Modellen med och utan teammate_adjustment på EXAKT samma frånvaromål (mål utan frånvaro
+    hoppas över). base_params = parametrarna för jämförelsen utan justering (standard samma);
+    with_base=False hoppar över jämförelsen (snabbare parameterval - "base" fylls då med "adj")."""
+    base_params = base_params or params
+    ev = TeammateEval([], [], [], [], [], {m: [] for m in TM_MODELS}, {m: [] for m in TM_MODELS},
+                      [], [], {m: [] for m in TM_MODELS}, [])
+    for t in targets:
+        ab = absences.get((t.pid, t.game.game_id))
+        if not ab:
+            continue
+        hist = players[t.pid]["games"][:t.idx]
+        pri = priors.get(t.day, params)
+        if pri is None:
+            continue
+        adj = M.teammate_adjustment(hist, {a: players[a]["games"] for a in ab}, t.ctx.as_of, params,
+                                    team_id=t.ctx.team_id)
+        pa = M.project_player(hist, t.ctx, pri, params, adjustment=adj)
+        pb = M.project_player(hist, t.ctx, pri, base_params) if with_base else pa
+        if pa is None or pb is None:
+            continue
+        games = [g for g in hist if g.date < t.ctx.as_of and g.minutes > 0]
+        ma = M._minutes_part(games, t.ctx, pri, params, adj.minutes_delta)
+        mb = M._minutes_part(games, t.ctx, pri, base_params) if with_base else ma
+        ev.crps_day.append(t.day)
+        ev.crps_quant.append(adj.quantified)
+        ev.crps["adj"].append(crps_draws(ma.draws, t.game.minutes))
+        ev.crps["base"].append(crps_draws(mb.draws, t.game.minutes))
+        ev.deltas.append(adj.minutes_delta)
+        for mk in M.MARKETS:
+            y = market_value(t.game, mk)
+            bl = base_line(hist, mk)
+            lines = [bl + o for o in LINE_OFFSETS]
+            ev.market.append(mk)
+            ev.day.append(t.day)
+            ev.y.append(y)
+            ev.line.append(bl)
+            ev.quantified.append(adj.quantified)
+            for m, proj in (("adj", pa), ("base", pb)):
+                ev.p[m].append([proj.p_over(mk, ln) if ln >= 0.5 else np.nan for ln in lines])
+                ev.pit[m].append((proj.cdf(mk, y - 1), proj.cdf(mk, y)))
+    return ev
+
+
+def summarize_teammates(ev: TeammateEval, offsets: tuple[int, ...] = (0,), only: Optional[bool] = None) -> dict:
+    """Per marknad: n, log-loss/Brier med och utan justering, skillnaden adj - base +- block-
+    bootstrap-SE över speldagar, kalibrering och PIT; "minutes" = minut-CRPS. only = True/False
+    begränsar till kvantifierade/okvantifierade mål."""
+    mk_arr = np.array(ev.market)
+    days = np.array([d.toordinal() for d in ev.day])
+    q = np.array(ev.quantified, dtype=bool)
+    y_all = np.array(ev.y, dtype=float)
+    line = np.array(ev.line)
+    P = {m: np.array(ev.p[m], dtype=float) for m in TM_MODELS}
+    out: dict = {}
+    for mk in list(M.MARKETS) + ["ALL"]:
+        sel = (np.ones(len(mk_arr), bool) if mk == "ALL" else mk_arr == mk)
+        if only is not None:
+            sel = sel & (q == only)
+        pv: dict = {m: [] for m in TM_MODELS}
+        yv_l, dv_l = [], []
+        for oi, off in enumerate(LINE_OFFSETS):
+            if off not in offsets:
+                continue
+            ok = sel & ~np.isnan(P["base"][:, oi])
+            yv_l.append((y_all[ok] > line[ok] + off).astype(float))
+            dv_l.append(days[ok])
+            for m in TM_MODELS:
+                pv[m].append(P[m][ok, oi])
+        yv, dv = np.concatenate(yv_l), np.concatenate(dv_l)
+        pv = {m: np.concatenate(pv[m]) for m in TM_MODELS}
+        if not len(yv):
+            continue
+        r: dict = {"n": int(len(yv)), "n_days": int(len(np.unique(dv)))}
+        for m in TM_MODELS:
+            r[m] = {"logloss": float(log_loss(pv[m], yv).mean()), "brier": float(brier(pv[m], yv).mean())}
+        dl = log_loss(pv["adj"], yv) - log_loss(pv["base"], yv)
+        db = brier(pv["adj"], yv) - brier(pv["base"], yv)
+        r["d_logloss"], r["se_logloss"] = float(dl.mean()), block_bootstrap_se(dl, dv)
+        r["d_brier"], r["se_brier"] = float(db.mean()), block_bootstrap_se(db, dv)
+        r["calibration"] = {m: calibration_table(pv[m], yv) for m in TM_MODELS}
+        if mk != "ALL":
+            idx = np.flatnonzero(sel)
+            pit = {m: np.array([ev.pit[m][i] for i in idx]) for m in TM_MODELS}
+            r["pit"] = {m: pit_summary(pit[m][:, 0], pit[m][:, 1]) for m in TM_MODELS}
+        out[mk] = r
+    cq = np.array(ev.crps_quant, dtype=bool)
+    csel = np.ones(len(cq), bool) if only is None else cq == only
+    if csel.any():
+        ca, cb = np.array(ev.crps["adj"])[csel], np.array(ev.crps["base"])[csel]
+        cd = np.array([d.toordinal() for d in ev.crps_day])[csel]
+        out["minutes"] = {"n": int(csel.sum()), "adj": float(ca.mean()), "base": float(cb.mean()),
+                          "d": float((ca - cb).mean()), "se": block_bootstrap_se(ca - cb, cd),
+                          "mean_delta": float(np.mean(np.array(ev.deltas)[csel]))}
+    return out
+
+
+def teammate_score(ev: TeammateEval, market: Optional[str] = None) -> tuple[float, float]:
+    """(snitt-log-loss vid linjen över alla marknader eller bara `market`, minut-CRPS) med
+    justering - urvalskriteriet."""
+    P = np.array(ev.p["adj"], dtype=float)[:, LINE_OFFSETS.index(0)]
+    yv = (np.array(ev.y) > np.array(ev.line)).astype(float)
+    sel = np.ones(len(yv), bool) if market is None else np.array(ev.market) == market
+    return float(log_loss(P[sel], yv[sel]).mean()), float(np.mean(ev.crps["adj"]))
+
+
+def fit_teammate_params(players: dict, train: list[Target], priors: PriorsCache, params: M.ModelParams,
+                        absences: dict[tuple[str, str], list[str]], log_fn=print) -> tuple[M.ModelParams, dict]:
+    """Skattar TeammateParams på träningsdelen: priorerna ur paren (fit_teammate_priors), sedan
+    koordinatvis min_without (log-loss), sedan två varv av minutes_scale (minut-CRPS), rate_scale
+    per slag (log-loss på slagets marknad) och use_prior_unquantified (log-loss), sist
+    max_total_minutes_delta (minut-CRPS), allt på träningsdelens frånvaromål."""
+    split = _day_start_utc(SPLIT_DATE)
+    pri = priors.get(SPLIT_DATE, params)
+    tp, info = fit_teammate_priors(players, split, params, dict(pri.dispersion))
+    log_fn(f"  par: {info['pairs']}, snitt minutskillnad {info['mean_d']:+.2f}, minut-prior {tp.minutes_coef} "
+           f"tau2 {tp.minutes_tau2}, takt-prior {dict(tp.rate_coef)} tau2 {dict(tp.rate_tau2)}")
+    p = _replace(params, teammate=tp)
+    train_ab = [t for t in train if absences.get((t.pid, t.game.game_id))]
+    notes: dict = {"priors": info}
+    neutral = _replace(p, teammate=_replace(tp, use_prior_unquantified=False, min_without=10 ** 9))
+    base = teammate_score(evaluate_teammates(players, train_ab, priors, neutral, absences, with_base=False))
+    log_fn(f"  utan justering (neutral): log-loss {base[0]:.5f}, minut-CRPS {base[1]:.4f}")
+    notes["neutral"] = base
+    # Ordningen spelar roll (priorn för okvantifierade hjälper först när effekten är skalad), så
+    # skalorna och priorvalet går två varv.
+    scale_steps = (("minutes_scale", [0.25, 0.5, 0.75, 1.0], 1), ("rate_scale", [0.0, 0.25, 0.5, 0.75, 1.0], 0),
+                   ("use_prior_unquantified", [False, True], 0))
+    steps = ((("min_without", [1, 2, 3, 5, 8], 0),) + scale_steps + scale_steps
+             + (("max_total_minutes_delta", [2.0, 4.0, 6.0, 8.0, 12.0], 1),))
+    for name, grid, crit in steps:
+        if name == "rate_scale":
+            # Per slag: slagets egen marknad (pts, reb, ast, fg3m) beror bara på slagets egen skala,
+            # så alla fyra väljs ur samma utvärderingar.
+            per: dict[str, dict[float, float]] = {s: {} for s in M.STATS}
+            for val in grid:
+                pp = _replace(p, teammate=_replace(p.teammate, rate_scale={s: val for s in M.STATS}))
+                ev = evaluate_teammates(players, train_ab, priors, pp, absences, with_base=False)
+                for s in M.STATS:
+                    per[s][val] = teammate_score(ev, s)[0]
+            best_r = {s: min(per[s], key=per[s].get) for s in M.STATS}
+            notes.setdefault(name, []).append({s: {str(k): v for k, v in per[s].items()} for s in M.STATS})
+            for s in M.STATS:
+                log_fn(f"  rate_scale[{s}]: " + ", ".join(f"{k}: LL {v:.5f}" for k, v in per[s].items())
+                       + f" -> {best_r[s]}")
+            p = _replace(p, teammate=_replace(p.teammate, rate_scale=best_r))
+            continue
+        scores = {}
+        for val in grid:
+            pp = _replace(p, teammate=_replace(p.teammate, **{name: val}))
+            scores[val] = teammate_score(evaluate_teammates(players, train_ab, priors, pp, absences, with_base=False))
+        best = min(scores, key=lambda k: scores[k][crit])
+        notes.setdefault(name, []).append({str(k): v for k, v in scores.items()})
+        log_fn(f"  {name}: " + ", ".join(f"{k}: LL {v[0]:.5f} CRPS {v[1]:.4f}" for k, v in scores.items())
+               + f" -> {best}")
+        p = _replace(p, teammate=_replace(p.teammate, **{name: best}))
     return p, notes
