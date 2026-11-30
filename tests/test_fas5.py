@@ -447,16 +447,6 @@ def test_grade_pending_bets_sends_grade_webhook_when_url_given(tmp_path):
 
 
 # ======================================================================= main.py (live wiring)
-def test_find_odds_event_matches_either_order_never_wrong_match():
-    events = [
-        {"id": "x1", "home_team": "Carlos Alcaraz", "away_team": "Jannik Sinner"},
-        {"id": "x2", "home_team": "Novak Djokovic", "away_team": "Someone Else"},
-    ]
-    found = app._find_odds_event(events, "Jannik Sinner", "Carlos Alcaraz")
-    assert found is not None and found["id"] == "x1"
-    assert app._find_odds_event(events, "Unknown A", "Unknown B") is None
-
-
 def test_relevant_injury_facts_filters_by_name():
     facts = [
         InjuryFact(entity_name="Carlos Alcaraz", sport="ATP", status="HEALTHY", fatigue_flag=False,
@@ -481,7 +471,8 @@ def test_mode_live_tennis_skips_unknown_surface_without_crashing(tmp_path, monke
                                       {"id": "2", "name": "Player Two", "home_away": None}])
     monkeypatch.setattr(app.ef, "fetch_upcoming_matches", lambda tour, now, window_hours=36: [match] if tour == "atp" else [])
     monkeypatch.setattr(app, "aggregate_news", lambda: [])
-    counts = app.mode_live_tennis(db, bankroll_sek=10000, odds_api_key=None, webhook_url=None, now=NOW)
+    monkeypatch.setattr(app.kambi, "fetch_matches", lambda tour: {})
+    counts = app.mode_live_tennis(db, bankroll_sek=10000, webhook_url=None, now=NOW)
     assert counts["skipped_unknown_surface"] == 1 and counts["analyzed"] == 0
 
 
@@ -497,12 +488,11 @@ def test_mode_live_tennis_full_pipeline_with_surface_and_odds(tmp_path, monkeypa
                           competitors=[{"id": "1", "name": "Player One", "home_away": None},
                                       {"id": "2", "name": "Player Two", "home_away": None}])
     monkeypatch.setattr(app.ef, "fetch_upcoming_matches", lambda tour, now, window_hours=36: [match] if tour == "atp" else [])
-    monkeypatch.setattr(app, "fetch_active_sport_keys", lambda key: ["tennis_atp_test"])
-    odds_event = {"id": "odds1", "home_team": "Player One", "away_team": "Player Two",
-                 "bookmakers": [{"key": "bm1", "markets": [{"key": "h2h", "outcomes": [
-                     {"name": "Player One", "price": 1.70}, {"name": "Player Two", "price": 2.30},
-                 ]}]}]}
-    monkeypatch.setattr(app, "fetch_odds_for_sport", lambda sport_key, api_key, db: [odds_event])
+    monkeypatch.setattr(app.kambi, "fetch_matches", lambda tour: {"paf": []})
+    monkeypatch.setattr(app.kambi, "find_h2h_line", lambda matches, name_a, name_b, sport: [
+        app.kambi.DeviggedLine(outcome_name="Player One", true_prob=0.6, best_price=1.70, best_bookmaker="paf", n_bookmakers=1),
+        app.kambi.DeviggedLine(outcome_name="Player Two", true_prob=0.4, best_price=2.30, best_bookmaker="paf", n_bookmakers=1),
+    ])
     monkeypatch.setattr(app, "aggregate_news", lambda: [])
     # Spionerar på evaluate_bet (anropas ALLTID, oavsett PASS/REJECT) - inte send_approved_bet
     # (bara anropad vid PASS, och den riktiga edgen här kan hamna på REJECT_ANOMALY beroende på
@@ -516,7 +506,7 @@ def test_mode_live_tennis_full_pipeline_with_surface_and_odds(tmp_path, monkeypa
 
     monkeypatch.setattr(app, "evaluate_bet", spying_evaluate_bet)
 
-    counts = app.mode_live_tennis(db, bankroll_sek=10000, odds_api_key="FAKEKEY", webhook_url="http://x",
+    counts = app.mode_live_tennis(db, bankroll_sek=10000, webhook_url="http://x",
                                   surface_resolver=lambda name: "hard", now=NOW)
     assert counts["analyzed"] == 1
     assert counts["skipped_no_odds"] == 0 and counts["skipped_unresolved_player"] == 0
@@ -543,12 +533,11 @@ def test_mode_live_tennis_forwards_webhook_secret(tmp_path, monkeypatch):
                           competitors=[{"id": "1", "name": "Player One", "home_away": None},
                                       {"id": "2", "name": "Player Two", "home_away": None}])
     monkeypatch.setattr(app.ef, "fetch_upcoming_matches", lambda tour, now, window_hours=36: [match] if tour == "atp" else [])
-    monkeypatch.setattr(app, "fetch_active_sport_keys", lambda key: ["tennis_atp_test"])
-    odds_event = {"id": "odds1", "home_team": "Player One", "away_team": "Player Two",
-                 "bookmakers": [{"key": "bm1", "markets": [{"key": "h2h", "outcomes": [
-                     {"name": "Player One", "price": 1.70}, {"name": "Player Two", "price": 2.30},
-                 ]}]}]}
-    monkeypatch.setattr(app, "fetch_odds_for_sport", lambda sport_key, api_key, db: [odds_event])
+    monkeypatch.setattr(app.kambi, "fetch_matches", lambda tour: {"paf": []})
+    monkeypatch.setattr(app.kambi, "find_h2h_line", lambda matches, name_a, name_b, sport: [
+        app.kambi.DeviggedLine(outcome_name="Player One", true_prob=0.6, best_price=1.70, best_bookmaker="paf", n_bookmakers=1),
+        app.kambi.DeviggedLine(outcome_name="Player Two", true_prob=0.4, best_price=2.30, best_bookmaker="paf", n_bookmakers=1),
+    ])
     monkeypatch.setattr(app, "aggregate_news", lambda: [])
     monkeypatch.setattr(app, "evaluate_bet", lambda **kw: DecisionResult(
         match_id="e1", sport="tennis", match_name="One vs Two", market="h2h", selection="Player One",
@@ -557,7 +546,7 @@ def test_mode_live_tennis_forwards_webhook_secret(tmp_path, monkeypatch):
     secret_calls = []
     monkeypatch.setattr(app, "send_approved_bet", lambda decision, url, db, secret=None: secret_calls.append(secret) or "SENT")
 
-    app.mode_live_tennis(db, bankroll_sek=10000, odds_api_key="FAKEKEY", webhook_url="http://x",
+    app.mode_live_tennis(db, bankroll_sek=10000, webhook_url="http://x",
                          surface_resolver=lambda name: "hard", now=NOW, webhook_secret="s3cr3t")
     assert secret_calls == ["s3cr3t"]
 
@@ -576,12 +565,11 @@ def test_mode_live_tennis_matches_correct_player_regardless_of_odds_outcome_orde
                           competitors=[{"id": "1", "name": "Player One", "home_away": None},
                                       {"id": "2", "name": "Player Two", "home_away": None}])
     monkeypatch.setattr(app.ef, "fetch_upcoming_matches", lambda tour, now, window_hours=36: [match] if tour == "atp" else [])
-    monkeypatch.setattr(app, "fetch_active_sport_keys", lambda key: ["tennis_atp_test"])
-    odds_event = {"id": "odds1", "home_team": "Player Two", "away_team": "Player One",
-                 "bookmakers": [{"key": "bm1", "markets": [{"key": "h2h", "outcomes": [
-                     {"name": "Player Two", "price": 2.30}, {"name": "Player One", "price": 1.70},
-                 ]}]}]}
-    monkeypatch.setattr(app, "fetch_odds_for_sport", lambda sport_key, api_key, db: [odds_event])
+    monkeypatch.setattr(app.kambi, "fetch_matches", lambda tour: {"paf": []})
+    monkeypatch.setattr(app.kambi, "find_h2h_line", lambda matches, name_a, name_b, sport: [
+        app.kambi.DeviggedLine(outcome_name="Player Two", true_prob=0.4, best_price=2.30, best_bookmaker="paf", n_bookmakers=1),
+        app.kambi.DeviggedLine(outcome_name="Player One", true_prob=0.6, best_price=1.70, best_bookmaker="paf", n_bookmakers=1),
+    ])
     monkeypatch.setattr(app, "aggregate_news", lambda: [])
     calls = []
     orig_evaluate_bet = app.evaluate_bet
@@ -592,7 +580,7 @@ def test_mode_live_tennis_matches_correct_player_regardless_of_odds_outcome_orde
 
     monkeypatch.setattr(app, "evaluate_bet", spying_evaluate_bet)
 
-    app.mode_live_tennis(db, bankroll_sek=10000, odds_api_key="FAKEKEY", webhook_url="http://x",
+    app.mode_live_tennis(db, bankroll_sek=10000, webhook_url="http://x",
                         surface_resolver=lambda name: "hard", now=NOW)
     assert len(calls) == 1
     assert calls[0]["selection"] == "Player One" and calls[0]["best_price"] == pytest.approx(1.70, abs=1e-9)
@@ -844,12 +832,11 @@ def test_mode_live_tennis_prefers_live_tennis_api_over_fallback_resolver(tmp_pat
                           competitors=[{"id": "1", "name": "Player One", "home_away": None},
                                       {"id": "2", "name": "Player Two", "home_away": None}])
     monkeypatch.setattr(app.ef, "fetch_upcoming_matches", lambda tour, now, window_hours=36: [match] if tour == "atp" else [])
-    monkeypatch.setattr(app, "fetch_active_sport_keys", lambda key: ["tennis_atp_test"])
-    odds_event = {"id": "odds1", "home_team": "Player One", "away_team": "Player Two",
-                 "bookmakers": [{"key": "bm1", "markets": [{"key": "h2h", "outcomes": [
-                     {"name": "Player One", "price": 1.80}, {"name": "Player Two", "price": 2.10},
-                 ]}]}]}
-    monkeypatch.setattr(app, "fetch_odds_for_sport", lambda sport_key, api_key, db: [odds_event])
+    monkeypatch.setattr(app.kambi, "fetch_matches", lambda tour: {"paf": []})
+    monkeypatch.setattr(app.kambi, "find_h2h_line", lambda matches, name_a, name_b, sport: [
+        app.kambi.DeviggedLine(outcome_name="Player One", true_prob=0.55, best_price=1.80, best_bookmaker="paf", n_bookmakers=1),
+        app.kambi.DeviggedLine(outcome_name="Player Two", true_prob=0.45, best_price=2.10, best_bookmaker="paf", n_bookmakers=1),
+    ])
     monkeypatch.setattr(app, "aggregate_news", lambda: [])
 
     lt_match = lta.LiveTennisMatch(match_id="999", tour="atp", tournament="One vs Two", surface="grass",
@@ -868,7 +855,7 @@ def test_mode_live_tennis_prefers_live_tennis_api_over_fallback_resolver(tmp_pat
     orig_evaluate_bet = app.evaluate_bet
     monkeypatch.setattr(app, "evaluate_bet", lambda **kw: calls.append(kw) or orig_evaluate_bet(**kw))
 
-    counts = app.mode_live_tennis(db, bankroll_sek=10000, odds_api_key="FAKEKEY", webhook_url=None,
+    counts = app.mode_live_tennis(db, bankroll_sek=10000, webhook_url=None,
                                   surface_resolver=lambda name: surface_calls.append(name) or "clay",
                                   live_tennis_api_key="FAKEKEY", now=NOW)
     assert counts.get("errors", 0) == 0   # inget dolt undantag svaldes

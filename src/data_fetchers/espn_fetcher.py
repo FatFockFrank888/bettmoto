@@ -133,6 +133,96 @@ def _parse_upcoming(sport: Sport, event: dict, comp: dict) -> Optional[UpcomingM
                          name=event.get("name", ""), competitors=competitors, venue_city=venue_city)
 
 
+# ------------------------------------------------------------------ live-resultat (interface)
+@dataclass(frozen=True)
+class LiveScore:
+    event_id: str
+    sport: Sport
+    status_state: str                  # "in" (pågår) eller "post" (nyss avslutad)
+    period: Optional[int]
+    display_clock: Optional[str]
+    home_name: str
+    away_name: str
+    home_score: Optional[int]
+    away_score: Optional[int]
+    home_logo: Optional[str]           # bara NBA - ESPN:s CDN, verifierat 2026-11-30 (200 OK)
+    away_logo: Optional[str]
+
+
+_NBA_LOGO_URL = "https://a.espncdn.com/i/teamlogos/nba/500/{abbr}.png"
+
+
+def fetch_live_scores(sport: Sport, now: datetime, fetch: FetchJson = http_get_json) -> list[LiveScore]:
+    """Matcher som PÅGÅR ("in") eller NYSS avslutats ("post") just nu - för livescore i
+    gränssnittet (FAS: interface/overlay), INTE för gradering (grader.py har sin egen
+    avslutad-matchs-skanning över ett längre lookback-fönster). Skannar "igår" + "idag" (UTC) -
+    en pågående NBA-nattmatch i US Eastern Time kan ha startat föregående UTC-dag."""
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("`now` måste vara tidszonsmedveten (UTC).")
+    out: list[LiveScore] = []
+    seen_ids: set[str] = set()
+    for day in (now - timedelta(days=1), now):
+        ymd = day.strftime("%Y%m%d")
+        url = NBA_SCOREBOARD.format(ymd=ymd) if sport == "nba" else TENNIS_SCOREBOARD.format(tour=sport, ymd=ymd)
+        data = fetch(url)
+        if data is None:
+            log.warning("ESPN scoreboard (%s) ej nåbar för %s (livescore) - hoppar över.", sport, ymd)
+            continue
+        for event in data.get("events") or []:
+            for comp in _iter_match_competitions(sport, event):
+                parsed = _parse_live_score(sport, event, comp)
+                if parsed is not None and parsed.event_id not in seen_ids:
+                    seen_ids.add(parsed.event_id)
+                    out.append(parsed)
+    return out
+
+
+def _parse_live_score(sport: Sport, event: dict, comp: dict) -> Optional[LiveScore]:
+    status = comp.get("status") or {}
+    state = ((status.get("type")) or {}).get("state")
+    if state not in ("in", "post"):
+        return None
+    competitors = comp.get("competitors") or []
+    if len(competitors) != 2 or not all(isinstance(c, dict) for c in competitors):
+        return None
+    if any(c.get("homeAway") is None for c in competitors):
+        # Tennis har inget riktigt hemma/borta (UpcomingMatch har samma anmärkning) - positionellt.
+        home, away = competitors[0], competitors[1]
+    else:
+        by_role = {c["homeAway"]: c for c in competitors}
+        home, away = by_role.get("home"), by_role.get("away")
+        if home is None or away is None:
+            return None
+
+    def _name(c: dict) -> Optional[str]:
+        return (c.get("team") or {}).get("displayName") or (c.get("athlete") or {}).get("displayName")
+
+    def _score(c: dict) -> Optional[int]:
+        try:
+            return int(c.get("score"))
+        except (TypeError, ValueError):
+            return None
+
+    def _logo(c: dict) -> Optional[str]:
+        if sport != "nba":
+            return None
+        abbr = (c.get("team") or {}).get("abbreviation")
+        return _NBA_LOGO_URL.format(abbr=abbr.lower()) if abbr else None
+
+    home_name, away_name = _name(home), _name(away)
+    cid = comp.get("id")
+    if home_name is None or away_name is None or cid is None:
+        return None
+    period = status.get("period")
+    return LiveScore(
+        event_id=str(cid), sport=sport, status_state=state,
+        period=period if isinstance(period, int) else None,
+        display_clock=status.get("displayClock"),
+        home_name=home_name, away_name=away_name, home_score=_score(home), away_score=_score(away),
+        home_logo=_logo(home), away_logo=_logo(away),
+    )
+
+
 # ---------------------------------------------------------------------- NBA
 @dataclass(frozen=True)
 class NbaTeamRef:

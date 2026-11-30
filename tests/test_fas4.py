@@ -1,4 +1,4 @@
-"""Offline-tester för FAS 4: espn_fetcher, news_aggregator, odds_fetcher, injury_classifier.
+"""Offline-tester för FAS 4: espn_fetcher, news_aggregator, injury_classifier.
 Inga riktiga nätverksanrop eller API-nycklar - allt injiceras (samma mönster som Fas 2/3).
 
 injury_classifier.py ersatte den ursprungliga LLM-baserade haiku_cleaner.py 2026-11-30
@@ -13,7 +13,6 @@ import pytest
 from src.agents import injury_classifier as ic
 from src.data_fetchers import espn_fetcher as ef
 from src.data_fetchers import news_aggregator as na
-from src.data_fetchers import odds_fetcher as of
 from src.data_fetchers.news_aggregator import NewsItem
 from src.database.db_manager import DatabaseManager
 
@@ -325,115 +324,6 @@ def test_aggregate_news_isolates_source_failures():
     assert "ESPN_INJURY" in sources
     assert "RSS:rotowire_nba" not in sources
     assert any(s.startswith("RSS:cbssports") for s in sources) or "RSS:google_news_x" in sources
-
-
-# =================================================================== odds_fetcher
-def test_fetch_active_sport_keys_filters_tennis_and_nba_only():
-    data = [
-        {"key": "tennis_atp_aus_open_singles", "active": True},
-        {"key": "tennis_wta_wimbledon_singles", "active": True},
-        {"key": "tennis_atp_challenger_x", "active": False},   # inaktiv -> bort
-        {"key": "basketball_nba", "active": True},
-        {"key": "basketball_ncaab", "active": True},            # fel sport -> bort
-        {"key": "americanfootball_nfl", "active": True},
-    ]
-    out = of.fetch_active_sport_keys("KEY", fetch=lambda u: data)
-    assert out == sorted(["tennis_atp_aus_open_singles", "tennis_wta_wimbledon_singles", "basketball_nba"])
-
-
-def test_fetch_active_sport_keys_unreachable_returns_empty():
-    assert of.fetch_active_sport_keys("KEY", fetch=lambda u: None) == []
-
-
-def test_fetch_active_sport_keys_unexpected_shape_raises():
-    with pytest.raises(ValueError):
-        of.fetch_active_sport_keys("KEY", fetch=lambda u: {"not": "a list"})
-
-
-def test_fetch_odds_for_sport_uses_cache(tmp_path):
-    db = DatabaseManager(tmp_path / "odds.db")
-    calls = {"n": 0}
-
-    def fetch(url: str):
-        calls["n"] += 1
-        return [{"id": "e1"}]
-
-    first = of.fetch_odds_for_sport("basketball_nba", "KEY", db, fetch=fetch)
-    second = of.fetch_odds_for_sport("basketball_nba", "KEY", db, fetch=fetch)
-    assert first == [{"id": "e1"}] and second == [{"id": "e1"}]
-    assert calls["n"] == 1   # andra anropet togs ur cachen, inget nytt GET
-
-
-def test_fetch_odds_for_sport_unreachable_returns_empty(tmp_path):
-    db = DatabaseManager(tmp_path / "odds2.db")
-    assert of.fetch_odds_for_sport("basketball_nba", "KEY", db, fetch=lambda u: None) == []
-
-
-def test_fetch_odds_for_sport_unexpected_shape_raises(tmp_path):
-    db = DatabaseManager(tmp_path / "odds3.db")
-    with pytest.raises(ValueError):
-        of.fetch_odds_for_sport("basketball_nba", "KEY", db, fetch=lambda u: {"not": "a list"})
-
-
-def _bookmaker(key: str, market_key: str, outcomes: list[dict]) -> dict:
-    return {"key": key, "markets": [{"key": market_key, "outcomes": outcomes}]}
-
-
-def test_devig_event_market_h2h_averages_across_bookmakers_and_finds_best_price():
-    event = {"id": "e1", "bookmakers": [
-        _bookmaker("bm1", "h2h", [{"name": "A", "price": 1.80}, {"name": "B", "price": 2.10}]),
-        _bookmaker("bm2", "h2h", [{"name": "A", "price": 1.90}, {"name": "B", "price": 2.00}]),
-    ]}
-    lines = of.devig_event_market(event, "h2h")
-    by_name = {l.outcome_name: l for l in lines}
-    # manuellt uträknat: bm1 -> p=[1/1.8,1/2.1] normerat; bm2 -> p=[1/1.9,1/2.0] normerat; medelvärde
-    p_a_bm1 = (1 / 1.80) / (1 / 1.80 + 1 / 2.10)
-    p_a_bm2 = (1 / 1.90) / (1 / 1.90 + 1 / 2.00)
-    expected_a = (p_a_bm1 + p_a_bm2) / 2
-    assert by_name["A"].true_prob == pytest.approx(expected_a, abs=1e-12)
-    assert by_name["A"].best_price == pytest.approx(1.90, abs=1e-12) and by_name["A"].best_bookmaker == "bm2"
-    assert by_name["A"].n_bookmakers == 2
-    assert by_name["A"].true_prob + by_name["B"].true_prob == pytest.approx(1.0, abs=1e-9)
-
-
-def test_devig_event_market_spreads_keeps_different_points_separate():
-    event = {"id": "e1", "bookmakers": [
-        _bookmaker("bm1", "spreads", [{"name": "A", "price": 1.91, "point": -5.5}, {"name": "B", "price": 1.91, "point": 5.5}]),
-        _bookmaker("bm2", "spreads", [{"name": "A", "price": 1.95, "point": -6.0}, {"name": "B", "price": 1.87, "point": 6.0}]),
-    ]}
-    lines = of.devig_event_market(event, "spreads")
-    keys = {(l.outcome_name, l.point) for l in lines}
-    assert keys == {("A", -5.5), ("B", 5.5), ("A", -6.0), ("B", 6.0)}
-    for line in lines:
-        assert line.n_bookmakers == 1   # ingen blandning över olika points
-
-
-def test_devig_event_market_skips_invalid_market_and_rejects_disallowed_key():
-    event = {"id": "e1", "bookmakers": [
-        _bookmaker("bm1", "h2h", [{"name": "A", "price": 1.0}, {"name": "B", "price": 2.0}]),  # 1.0 ogiltigt
-        _bookmaker("bm2", "h2h", [{"name": "A", "price": 1.9}, {"name": "B", "price": 2.0}]),
-    ]}
-    lines = of.devig_event_market(event, "h2h")
-    assert all(l.n_bookmakers == 1 for l in lines)   # bara bm2 räknades
-    with pytest.raises(ValueError):
-        of.devig_event_market(event, "player_points_over_under")   # STEALTH-PROTOKOLL
-
-
-def test_devig_event_market_tolerates_null_values_and_string_prices():
-    """Overifierat live-svar (ingen API-nyckel) - ska ändå aldrig krascha på null-värden eller
-    pris serialiserat som sträng istället för tal. En trasig bookmaker-post hoppas bara över."""
-    assert of.devig_event_market({"id": "e1", "bookmakers": None}, "h2h") == []
-    assert of.devig_event_market({"id": "e1", "bookmakers": [{"key": "bm1", "markets": None}]}, "h2h") == []
-    assert of.devig_event_market(
-        {"id": "e1", "bookmakers": [{"key": "bm1", "markets": [{"key": "h2h", "outcomes": None}]}]}, "h2h"
-    ) == []
-    # pris som numerisk sträng ska tolereras (float()), men ett icke-numeriskt pris hoppas över
-    ok = of.devig_event_market({"id": "e1", "bookmakers": [_bookmaker(
-        "bm1", "h2h", [{"name": "A", "price": "1.90"}, {"name": "B", "price": "2.00"}])]}, "h2h")
-    assert len(ok) == 2
-    bad = of.devig_event_market({"id": "e1", "bookmakers": [_bookmaker(
-        "bm1", "h2h", [{"name": "A", "price": "N/A"}, {"name": "B", "price": 2.00}])]}, "h2h")
-    assert bad == []
 
 
 # ================================================================ injury_classifier

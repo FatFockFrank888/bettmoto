@@ -114,6 +114,28 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   vid 30-minutersschema och en ~350KB-stor databas) nollställas, vilket då skulle kunna ge en
   redan skickad match en ny NEW_BET-rad i Sheets. Låg sannolikhet, inte byggd bort denna omgång.
 
+## 7. ODDSKÄLLA: KAMBI (PAF/SVENSKA SPEL/ATG), INTE THE ODDS API (2026-11-30)
+- Användarens tre bokmakare - Paf, Svenska Spel, ATG - körs ALLA på Kambis plattform (verifierat
+  mot oberoende branschkällor, inte gissat). The Odds API innehöll INGEN av dem (verifierat live:
+  25 bokmakare i ett riktigt NBA-svar, ingen av de tre) - `src/data_fetchers/odds_fetcher.py` är
+  därför helt borttagen och ersatt av `src/data_fetchers/kambi_odds.py`.
+- Kambis öppna listView/betoffer-flöde kräver ingen nyckel, inga krediter - samma JSON som
+  bolagens egna sajter använder. Bas-URL:er och offering-koder (`paf`, `atg`, `svenskaspel`)
+  återanvända och verifierade mot användarens andra, redan fungerande projekt (propsbot).
+  NBA-moneyline heter "Moneyline - Including Overtime", tennis-h2h heter "Match Odds" - spread/
+  total-marknader har flera alternativa linjer per match, bara den taggad `MAIN_LINE` är rätt.
+- Devigging sker ENDAST över de 1-3 bolag som faktiskt har matchen (aldrig ett pris från ett
+  bolag som inte erbjuder spelet).
+- **FAS: interface/overlay/livescore** (under uppbyggnad, egen omgång): `src/data_fetchers/
+  espn_fetcher.py` fick en ny `fetch_live_scores` (ESPN:s scoreboard har redan score/period/
+  klocka - användes bara inte förut) och NBA-lag-logotyper löses via ESPN:s CDN
+  (`a.espncdn.com/i/teamlogos/nba/500/{abbr}.png`, verifierat). Tennis saknar klubbemblem -
+  landsflaggor planerade istället. "Skuggspel" = REJECT_LOW_EDGE-spel spåras separat för
+  jämförelse, skickas aldrig live (bekräftat med användaren).
+- **Telegram** (`TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` i `.env`) satt upp och live-verifierad
+  2026-11-30 - en ny bot (inte återanvänd från propsbot/nhl-propsbot, som använder ntfy, inte
+  Telegram). Själva push-logiken (vad som skickas, när) är INTE byggd än - bara kopplingen.
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.

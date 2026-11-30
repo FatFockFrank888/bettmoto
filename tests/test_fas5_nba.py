@@ -277,7 +277,7 @@ def _fail_if_called(*_a, **_k):
 def test_mode_live_nba_without_stat_api_key_skips_entirely(tmp_path, monkeypatch):
     db = DatabaseManager(tmp_path / "n1.db")
     monkeypatch.setattr(app.ef, "fetch_upcoming_matches", _fail_if_called)   # inget nätverksanrop ska ske
-    counts = app.mode_live_nba(db, bankroll_sek=10000, odds_api_key=None, webhook_url=None,
+    counts = app.mode_live_nba(db, bankroll_sek=10000, webhook_url=None,
                                stat_api_key=None, now=NOW)
     assert counts == {"analyzed": 0, "skipped_unresolved_team": 0, "skipped_no_stats": 0,
                       "skipped_no_odds": 0, "sent": 0}
@@ -286,7 +286,7 @@ def test_mode_live_nba_without_stat_api_key_skips_entirely(tmp_path, monkeypatch
 def test_mode_live_nba_without_league_averages_skips(tmp_path, monkeypatch):
     db = DatabaseManager(tmp_path / "n2.db")
     monkeypatch.setattr(app.ef, "fetch_upcoming_matches", _fail_if_called)   # inget nätverksanrop ska ske
-    counts = app.mode_live_nba(db, bankroll_sek=10000, odds_api_key=None, webhook_url=None,
+    counts = app.mode_live_nba(db, bankroll_sek=10000, webhook_url=None,
                                stat_api_key="KEY", now=NOW)
     assert counts == {"analyzed": 0, "skipped_unresolved_team": 0, "skipped_no_stats": 0,
                       "skipped_no_odds": 0, "sent": 0}   # inget ligasnitt sparat -> hoppar över utan krasch
@@ -303,12 +303,11 @@ def test_mode_live_nba_full_pipeline(tmp_path, monkeypatch):
         venue_city="Boston",
     )
     monkeypatch.setattr(app.ef, "fetch_upcoming_matches", lambda sport, now, window_hours=36: [match] if sport == "nba" else [])
-    monkeypatch.setattr(app, "fetch_active_sport_keys", lambda key: ["basketball_nba"])
-    odds_event = {"id": "o1", "home_team": "Boston Celtics", "away_team": "Los Angeles Lakers",
-                 "bookmakers": [{"key": "bm1", "markets": [{"key": "h2h", "outcomes": [
-                     {"name": "Boston Celtics", "price": 1.80}, {"name": "Los Angeles Lakers", "price": 2.10},
-                 ]}]}]}
-    monkeypatch.setattr(app, "fetch_odds_for_sport", lambda sport_key, api_key, db: [odds_event])
+    monkeypatch.setattr(app.kambi, "fetch_matches", lambda sport: {"paf": []})
+    monkeypatch.setattr(app.kambi, "find_h2h_line", lambda matches, name_a, name_b, sport: [
+        app.kambi.DeviggedLine(outcome_name="Boston Celtics", true_prob=0.55, best_price=1.80, best_bookmaker="paf", n_bookmakers=1),
+        app.kambi.DeviggedLine(outcome_name="Los Angeles Lakers", true_prob=0.45, best_price=2.10, best_bookmaker="paf", n_bookmakers=1),
+    ])
     monkeypatch.setattr(app, "aggregate_news", lambda: [])
 
     # main.py anropar stat_nba.fetch_team_games/build_team_inputs UTAN att skicka ett eget `fetch`-
@@ -341,7 +340,7 @@ def test_mode_live_nba_full_pipeline(tmp_path, monkeypatch):
     monkeypatch.setattr(app, "predict_nba_game", lambda home_team, away_team, *a, **kw:
                         predict_calls.append((home_team, away_team)) or orig_predict(home_team, away_team, *a, **kw))
 
-    counts = app.mode_live_nba(db, bankroll_sek=10000, odds_api_key="FAKEKEY", webhook_url=None,
+    counts = app.mode_live_nba(db, bankroll_sek=10000, webhook_url=None,
                                stat_api_key="FAKEKEY", now=NOW)
     assert counts["skipped_unresolved_team"] == 0 and counts["skipped_no_stats"] == 0
     assert counts["skipped_no_odds"] == 0
@@ -368,12 +367,11 @@ def test_mode_live_nba_forwards_webhook_secret(tmp_path, monkeypatch):
         venue_city="Boston",
     )
     monkeypatch.setattr(app.ef, "fetch_upcoming_matches", lambda sport, now, window_hours=36: [match] if sport == "nba" else [])
-    monkeypatch.setattr(app, "fetch_active_sport_keys", lambda key: ["basketball_nba"])
-    odds_event = {"id": "o1", "home_team": "Boston Celtics", "away_team": "Los Angeles Lakers",
-                 "bookmakers": [{"key": "bm1", "markets": [{"key": "h2h", "outcomes": [
-                     {"name": "Boston Celtics", "price": 1.80}, {"name": "Los Angeles Lakers", "price": 2.10},
-                 ]}]}]}
-    monkeypatch.setattr(app, "fetch_odds_for_sport", lambda sport_key, api_key, db: [odds_event])
+    monkeypatch.setattr(app.kambi, "fetch_matches", lambda sport: {"paf": []})
+    monkeypatch.setattr(app.kambi, "find_h2h_line", lambda matches, name_a, name_b, sport: [
+        app.kambi.DeviggedLine(outcome_name="Boston Celtics", true_prob=0.55, best_price=1.80, best_bookmaker="paf", n_bookmakers=1),
+        app.kambi.DeviggedLine(outcome_name="Los Angeles Lakers", true_prob=0.45, best_price=2.10, best_bookmaker="paf", n_bookmakers=1),
+    ])
     monkeypatch.setattr(app, "aggregate_news", lambda: [])
     monkeypatch.setattr(app.stat_nba, "fetch_team_games", lambda team_id, season_id, key: [
         stat_nba.GameRef(game_id=team_id * 1000, day=20261125, home_team_id=team_id, away_team_id=1, status="Final")
@@ -390,7 +388,7 @@ def test_mode_live_nba_forwards_webhook_secret(tmp_path, monkeypatch):
     secret_calls = []
     monkeypatch.setattr(app, "send_approved_bet", lambda decision, url, db, secret=None: secret_calls.append(secret) or "SENT")
 
-    app.mode_live_nba(db, bankroll_sek=10000, odds_api_key="FAKEKEY", webhook_url="http://x",
+    app.mode_live_nba(db, bankroll_sek=10000, webhook_url="http://x",
                       stat_api_key="FAKEKEY", now=NOW, webhook_secret="s3cr3t")
     assert secret_calls == ["s3cr3t"]
 
@@ -408,11 +406,11 @@ def test_mode_live_nba_unresolved_team_abbreviation_skips_without_crash(tmp_path
         venue_city="Boston",
     )
     monkeypatch.setattr(app.ef, "fetch_upcoming_matches", lambda sport, now, window_hours=36: [match] if sport == "nba" else [])
-    monkeypatch.setattr(app, "fetch_active_sport_keys", lambda key: [])
+    monkeypatch.setattr(app.kambi, "fetch_matches", lambda sport: {})
     monkeypatch.setattr(app, "aggregate_news", lambda: [])
     monkeypatch.setattr(app, "resolve_nba_team", lambda name: "BOS" if "Celtics" in name else "ZZZ")
 
-    counts = app.mode_live_nba(db, bankroll_sek=10000, odds_api_key=None, webhook_url=None,
+    counts = app.mode_live_nba(db, bankroll_sek=10000, webhook_url=None,
                                stat_api_key="FAKEKEY", now=NOW)
     assert counts["skipped_unresolved_team"] == 1
     assert counts.get("errors", 0) == 0

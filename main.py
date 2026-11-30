@@ -58,6 +58,13 @@ Scripts doPost(e) exponerar inga request-headers, verifierat) och kontrolleras a
 innan något skrivs. webhook_sender.py gör 2 POST-försök (samma mönster som GET-hjälparna) innan den
 ger upp. Se src/sheets_sync/apps_script/SETUP.md för deploy-steg (ett engångsmoment användaren
 måste göra själv - Apps Scripts behörighetsgodkännande är inte något Claude ska klicka igenom).
+
+ODDSKÄLLA BYTT 2026-11-30: The Odds API (src/data_fetchers/odds_fetcher.py, borttagen) ERSATT helt
+av src/data_fetchers/kambi_odds.py - användarens tre bokmakare (Paf, Svenska Spel, ATG) körs ALLA
+på Kambis plattform (verifierat mot oberoende branschkällor) och fanns INTE alls i The Odds API
+(verifierat live: 25 bokmakare i ett riktigt NBA-svar, ingen av de tre - edgen räknades alltså mot
+bolag användaren inte kan spela hos). Kambis öppna flöde kräver ingen nyckel. `find_h2h_line`
+deviggar bara över de 1-3 bolag som FAKTISKT har matchen (aldrig gissat/antaget).
 """
 from __future__ import annotations
 
@@ -78,7 +85,7 @@ from src.data_fetchers import espn_fetcher as ef
 from src.data_fetchers import live_tennis_api as lta
 from src.data_fetchers import stat_api_nba as stat_nba
 from src.data_fetchers.news_aggregator import aggregate_news
-from src.data_fetchers.odds_fetcher import devig_event_market, fetch_active_sport_keys, fetch_odds_for_sport
+from src.data_fetchers import kambi_odds as kambi
 from src.data_fetchers.tennis_biometrics_loader import run_update as update_tennis_db
 from src.database.db_manager import DatabaseManager
 from src.grader import grade_pending_bets
@@ -165,25 +172,13 @@ def _player_inputs_from_db_row(row: dict) -> TennisPlayerInputs:
     )
 
 
-def _find_odds_event(events: list[dict], name_a: str, name_b: str) -> Optional[dict]:
-    """The Odds API och ESPN delar INGET gemensamt id-system - matchning måste ske på namn.
-    Kräver att BÅDA spelarnas namn (normaliserade, oavsett ordning) finns bland eventets
-    home_team/away_team - annars räknas det inte som samma match (gissar aldrig vid osäkerhet)."""
-    na, nb = normalize_name(name_a), normalize_name(name_b)
-    for event in events:
-        home, away = normalize_name(event.get("home_team", "")), normalize_name(event.get("away_team", ""))
-        if {na, nb} == {home, away}:
-            return event
-    return None
-
-
 def _relevant_injury_facts(facts: list, *names: str) -> list:
     targets = {normalize_name(n) for n in names}
     return [f for f in facts if normalize_name(f.entity_name) in targets]
 
 
 def mode_live_tennis(
-    db: DatabaseManager, bankroll_sek: float, odds_api_key: Optional[str], webhook_url: Optional[str],
+    db: DatabaseManager, bankroll_sek: float, webhook_url: Optional[str],
     surface_resolver: Optional[SurfaceResolver] = None, live_tennis_api_key: Optional[str] = None,
     now: Optional[datetime] = None, webhook_secret: Optional[str] = None,
 ) -> dict[str, int]:
@@ -193,12 +188,14 @@ def mode_live_tennis(
     1. Live Tennis API (om live_tennis_api_key angiven), namnmatchad.
     2. `surface_resolver`/`best_of_for_match` (default: den Sackmann-härledda databasen via
        db_surface_resolver, respektive Grand Slam-listan) om (1) saknas eller inte har matchen.
+
+    Odds: Kambis öppna flöde (Paf/Svenska Spel/ATG - se src/data_fetchers/kambi_odds.py), inte
+    The Odds API (innehåller ingen av de tre bolagen användaren faktiskt spelar hos, verifierat).
     """
     now = now or datetime.now(timezone.utc)
     surface_resolver = surface_resolver or db_surface_resolver(db)
     counts = {"analyzed": 0, "skipped_unresolved_player": 0, "skipped_unknown_surface": 0,
              "skipped_no_odds": 0, "sent": 0}
-    sport_keys = fetch_active_sport_keys(odds_api_key) if odds_api_key else []
     injury_facts = classify_news_items(aggregate_news())
 
     for tour in ("atp", "wta"):
@@ -211,13 +208,11 @@ def mode_live_tennis(
             continue
         random_delay()
 
-        odds_events: list[dict] = []
         try:
-            for sport_key in (k for k in sport_keys if k.startswith(f"tennis_{tour}_")):
-                odds_events.extend(fetch_odds_for_sport(sport_key, odds_api_key, db))
+            kambi_matches = kambi.fetch_matches(tour)
         except Exception:
-            log.exception("Oväntat fel vid hämtning av odds för %s - fortsätter utan odds för turen.", tour.upper())
-            odds_events = []
+            log.exception("Oväntat fel vid hämtning av Kambi-odds för %s - fortsätter utan odds för turen.", tour.upper())
+            kambi_matches = {}
 
         live_tennis_matches: list = []
         if live_tennis_api_key:
@@ -254,13 +249,12 @@ def mode_live_tennis(
                     counts["skipped_unresolved_player"] += 1
                     continue
 
-                odds_event = _find_odds_event(odds_events, name_a, name_b)
-                if odds_event is None:
+                lines = kambi.find_h2h_line(kambi_matches, name_a, name_b, tour)
+                if lines is None:
                     counts["skipped_no_odds"] += 1
                     continue
                 best_line = next(
-                    (ln for ln in devig_event_market(odds_event, "h2h") if normalize_name(ln.outcome_name) == normalize_name(name_a)),
-                    None,
+                    (ln for ln in lines if normalize_name(ln.outcome_name) == normalize_name(name_a)), None,
                 )
                 if best_line is None:
                     counts["skipped_no_odds"] += 1
@@ -315,11 +309,13 @@ def _played_day_before(games: list, game_day: int) -> bool:
 
 
 def mode_live_nba(
-    db: DatabaseManager, bankroll_sek: float, odds_api_key: Optional[str], webhook_url: Optional[str],
+    db: DatabaseManager, bankroll_sek: float, webhook_url: Optional[str],
     stat_api_key: Optional[str], now: Optional[datetime] = None, webhook_secret: Optional[str] = None,
 ) -> dict[str, int]:
     """Live-analys för NBA. Se main.py:s moduldocstring för den kvarstående, medvetna förenklingen
-    (ingen kvantitativ spelartillgänglighets-justering än - bara kvalitativa riskflaggor)."""
+    (ingen kvantitativ spelartillgänglighets-justering än - bara kvalitativa riskflaggor).
+
+    Odds: Kambis öppna flöde (Paf/Svenska Spel/ATG), inte The Odds API - se mode_live_tennis."""
     now = now or datetime.now(timezone.utc)
     counts = {"analyzed": 0, "skipped_unresolved_team": 0, "skipped_no_stats": 0,
              "skipped_no_odds": 0, "sent": 0}
@@ -341,13 +337,11 @@ def mode_live_nba(
         return counts
     random_delay()
 
-    sport_keys = fetch_active_sport_keys(odds_api_key) if odds_api_key else []
-    odds_events: list[dict] = []
-    if "basketball_nba" in sport_keys:
-        try:
-            odds_events = fetch_odds_for_sport("basketball_nba", odds_api_key, db)
-        except Exception:
-            log.exception("live (NBA): fel vid hämtning av odds - fortsätter utan odds.")
+    try:
+        kambi_matches = kambi.fetch_matches("nba")
+    except Exception:
+        log.exception("live (NBA): fel vid hämtning av Kambi-odds - fortsätter utan odds.")
+        kambi_matches = {}
 
     injury_facts = classify_news_items(aggregate_news())
     # Delas mellan alla matcher/lag i denna körning: samma match (game_id) dyker annars upp i två
@@ -392,13 +386,12 @@ def mode_live_nba(
             result = predict_nba_game(home_team, away_team, [], [], match.venue_city or "",
                                       league_avg["avg_pace"], league_avg["avg_ortg"])
 
-            odds_event = _find_odds_event(odds_events, home["name"], away["name"])
-            if odds_event is None:
+            lines = kambi.find_h2h_line(kambi_matches, home["name"], away["name"], "nba")
+            if lines is None:
                 counts["skipped_no_odds"] += 1
                 continue
             best_line = next(
-                (ln for ln in devig_event_market(odds_event, "h2h") if normalize_name(ln.outcome_name) == normalize_name(home["name"])),
-                None,
+                (ln for ln in lines if normalize_name(ln.outcome_name) == normalize_name(home["name"])), None,
             )
             if best_line is None:
                 counts["skipped_no_odds"] += 1
@@ -439,7 +432,6 @@ def main() -> None:
     bankroll_sek = float(os.environ.get("BANKROLL_SEK", "10000"))
     webhook_url = os.environ.get("GOOGLE_SHEETS_WEBHOOK_URL") or None
     webhook_secret = os.environ.get("WEBHOOK_SHARED_SECRET") or None
-    odds_api_key = os.environ.get("THE_ODDS_API_KEY")
     live_tennis_api_key = os.environ.get("LIVE_TENNIS_API") or None
     stat_api_key = os.environ.get("STAT_API_KEY") or None
 
@@ -452,10 +444,10 @@ def main() -> None:
     elif args.mode == "grade":
         mode_grade(db, webhook_url, webhook_secret=webhook_secret)
     elif args.mode == "live":
-        tennis_counts = mode_live_tennis(db, bankroll_sek, odds_api_key, webhook_url,
+        tennis_counts = mode_live_tennis(db, bankroll_sek, webhook_url,
                                          live_tennis_api_key=live_tennis_api_key, webhook_secret=webhook_secret)
         log.info("live (tennis): %s", tennis_counts)
-        nba_counts = mode_live_nba(db, bankroll_sek, odds_api_key, webhook_url, stat_api_key=stat_api_key,
+        nba_counts = mode_live_nba(db, bankroll_sek, webhook_url, stat_api_key=stat_api_key,
                                    webhook_secret=webhook_secret)
         log.info("live (NBA): %s", nba_counts)
 

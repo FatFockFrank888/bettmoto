@@ -41,7 +41,6 @@ jobs:
           BANKROLL_SEK: ${{ secrets.BANKROLL_SEK }}
           GOOGLE_SHEETS_WEBHOOK_URL: ${{ secrets.GOOGLE_SHEETS_WEBHOOK_URL }}
           WEBHOOK_SHARED_SECRET: ${{ secrets.WEBHOOK_SHARED_SECRET }}
-          THE_ODDS_API_KEY: ${{ secrets.THE_ODDS_API_KEY }}
           LIVE_TENNIS_API: ${{ secrets.LIVE_TENNIS_API }}
           STAT_API_KEY: ${{ secrets.STAT_API_KEY }}
         run: python main.py --mode live
