@@ -209,3 +209,8 @@ def test_mode_live_nba_skips_all_when_injury_list_unavailable(tmp_path, monkeypa
     monkeypatch.setattr(app.ef, "fetch_bbref_injuries", lambda: [])
     counts = app.mode_live_nba(db, 10000, "KEY", now=now)
     assert counts["skipped_no_injury_data"] == 1 and counts["analyzed"] == 0
+
+
+def test_nba_totals_are_shadow_only_by_default():
+    """Beslut ur backtestet: NBA-totaler har ingen bevisad förmåga -> skuggspel, sidor opåverkade."""
+    assert app.NBA_TOTALS_LIVE is False

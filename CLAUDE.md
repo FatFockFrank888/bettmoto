@@ -213,6 +213,16 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   STAT-API:s skade-/spelartabeller kräver betalnivå; NBA.com och Statshub blockerar (403).
   Nyhetsflödets X-konto är `@UnderdogNBA`.
 
+- **Totaler** (utredning 2026-11-30): ligans nivå har ändrats under säsongen (pace 103.7 -> 97.5,
+  snittotal 228 -> 220). Live använde lagens 30-matchers-pace mot ett NUVARANDE ligasnitt som
+  nämnare (blåste upp totalen) - nu används ligasnittet över SAMMA urval (`sample_pace`/
+  `sample_ortg` i `nba_regression`), exakt som det validerade backtestet. En "ligenivå"-justering
+  (`src/models/nba_era.py`) testades i backtestet och gjorde totalerna SÄMRE - används inte i drift.
+  Modellens total slår knappt en naiv gissning (RMSE 19.17 mot 19.25) -> `main.NBA_TOTALS_LIVE =
+  False`: NBA-totaler blir bara skuggspel tills skuggbokföringen visar positivt resultat.
+- **GitHub-schemat** hade aldrig startat (nytt repo) - omregistrerat genom att ändra workflow-
+  filerna (commit 8fb45f1), första schemalagda körningen 13:16 UTC samma dag.
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.

@@ -456,6 +456,14 @@ def mode_live_tennis(
 
 _NBA_DAY_ZONE = ZoneInfo("America/New_York")
 
+# NBA-TOTALER ENDAST SOM SKUGGSPEL (beslut 2026-11-30, ur walk-forward-backtestet - inte antaget):
+# modellens total förutsäger knappt bättre än en naiv gissning (RMSE 19.17 mot 19.25 för snittet av
+# lagens egna matchtotaler, 232 matcher), medan sidan har mätbar förmåga (marginal 14.49 mot 15.54).
+# En modell utan bevisad förmåga att förutsäga totalen kan inte slå marknadens totallinje - skillnader
+# mot linjen är då mest brus. Totalerna spåras därför som SKUGGSPEL (graderas, syns i Skuggspel-fliken)
+# tills skuggbokföringen visar positivt resultat; sätt då True. Sidor (h2h/spreads) påverkas inte.
+NBA_TOTALS_LIVE: bool = False
+
 
 def _nba_game_day(start_time: datetime) -> int:
     """STAT-API:s `day`-fält är US EASTERN TIME-datumet, inte UTC (verifierat live 2026-11-30 - se
@@ -635,6 +643,12 @@ def mode_live_nba(
                     "update-db) - hoppar över.", season_id)
         counts["skipped_no_regression"] = 1
         return counts
+    # Ligasnitt över SAMMA urval som lagens snitt (validerat i walk-forward-backtestet). Saknas det
+    # (äldre rad före denna ändring) används det senaste stickprovet - dokumenterat, loggat.
+    lg_pace = regression.get("sample_pace") or league_avg["avg_pace"]
+    lg_ortg = regression.get("sample_ortg") or league_avg["avg_ortg"]
+    if not regression.get("sample_pace"):
+        log.warning("live (NBA): urvalsbaserat ligasnitt saknas (kör --mode update-db) - använder senaste stickprovet.")
     base_margin_sd = regression.get("margin_sd") or MARGIN_SD
     base_total_sd = regression.get("total_sd") or TOTAL_SD
     if not regression.get("margin_sd"):
@@ -722,7 +736,7 @@ def mode_live_nba(
                          match.name, "; ".join(unquantified))
                 counts["skipped_unquantified_injury"] += 1
                 continue
-            lg = league_avg["avg_ortg"]   # ligans snitt-ORtg = snitt-DRtg (varje poäng är någons insläppta)
+            lg = lg_ortg   # ligans snitt-ORtg = snitt-DRtg (varje poäng är någons insläppta)
 
             def _regressed(raw: dict, a: TeamInjuryAdjustment) -> NbaTeamInputs:
                 # 1) dra urvalets snitt mot ligasnittet (styrka ur ligans egen data), 2) skadejustering ovanpå
@@ -733,9 +747,9 @@ def mode_live_nba(
                     is_back_to_back=raw["is_back_to_back"])
 
             home_team, away_team = _regressed(home_raw, adj["a"]), _regressed(away_raw, adj["b"])
-            pace_per100 = (team_pace(home_team) * team_pace(away_team)) / league_avg["avg_pace"] / 100.0
+            pace_per100 = (team_pace(home_team) * team_pace(away_team)) / lg_pace / 100.0
             result = predict_nba_game(home_team, away_team, [], [], match.venue_city or "",
-                                      league_avg["avg_pace"], league_avg["avg_ortg"],
+                                      lg_pace, lg_ortg,
                                       extra_margin_var=(adj["a"].var_net + adj["b"].var_net) * pace_per100 ** 2,
                                       extra_total_var=(adj["a"].var_sum + adj["b"].var_sum) * pace_per100 ** 2,
                                       base_margin_sd=base_margin_sd, base_total_sd=base_total_sd)
@@ -753,7 +767,7 @@ def mode_live_nba(
             margin_kf = KeyFactor("Förväntad marginal (hemma)", result.margin, " poäng")
             injury_kf = KeyFactor("Skadejustering marginal (hemma)", injury_margin, " poäng")
             pace_kf = KeyFactor("Förväntad pace",
-                                (team_pace(home_team) * team_pace(away_team)) / league_avg["avg_pace"])
+                                (team_pace(home_team) * team_pace(away_team)) / lg_pace)
             ctx = MatchContext(
                 match_id=match.event_id, sport="nba", match_name=match.name, names=names,
                 start_time=match.start_time.isoformat(), bankroll_sek=bankroll_sek,
@@ -781,6 +795,11 @@ def mode_live_nba(
                 counts["blocked_questionable"] = counts.get("blocked_questionable", 0) + 1
                 selection.shadows += [d.model_copy(update={"stealth_status": "REJECT_LOW_EDGE"}) for d in selection.picks]
                 selection.picks = []
+            if not NBA_TOTALS_LIVE and any(d.market == "totals" for d in selection.picks):
+                selection.shadows += [d.model_copy(update={"stealth_status": "REJECT_LOW_EDGE"})
+                                      for d in selection.picks if d.market == "totals"]
+                selection.picks = [d for d in selection.picks if d.market != "totals"]
+                selection.notes.append("NBA-total endast skuggspel (ingen bevisad förmåga, se NBA_TOTALS_LIVE).")
             _record_selection(selection, db, telegram_token, telegram_chat_id, counts, f"NBA {match.event_id}")
         except Exception:
             log.exception("live (NBA): oväntat fel vid analys av match %s (%s) - hoppar över.",

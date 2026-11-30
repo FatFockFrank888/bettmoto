@@ -102,7 +102,9 @@ CREATE TABLE IF NOT EXISTS nba_regression (
     updated_at TEXT NOT NULL,
     margin_sd REAL,               -- modellens UPPMÄTTA felspridning (walk-forward), NULL om för få matcher
     total_sd REAL,
-    n_evaluated INTEGER
+    n_evaluated INTEGER,
+    sample_pace REAL,             -- ligasnitt över SAMMA 30-matchersurval som lagens (konsistent nämnare)
+    sample_ortg REAL
 );
 
 -- Generisk key-value-lagring (FAS: "Ta spelet", Telegram-polling) - just nu bara
@@ -208,7 +210,8 @@ class DatabaseManager:
                 if col not in existing:
                     conn.execute(f"ALTER TABLE tennis_players ADD COLUMN {col} {sql_type}")
             existing_reg = {row[1] for row in conn.execute("PRAGMA table_info(nba_regression)")}
-            for col, sql_type in (("margin_sd", "REAL"), ("total_sd", "REAL"), ("n_evaluated", "INTEGER")):
+            for col, sql_type in (("margin_sd", "REAL"), ("total_sd", "REAL"), ("n_evaluated", "INTEGER"),
+                                  ("sample_pace", "REAL"), ("sample_ortg", "REAL")):
                 if col not in existing_reg:
                     conn.execute(f"ALTER TABLE nba_regression ADD COLUMN {col} {sql_type}")
             existing_am = {row[1] for row in conn.execute("PRAGMA table_info(analyzed_matches)")}
@@ -304,14 +307,15 @@ class DatabaseManager:
 
     def upsert_nba_regression(self, season_id: int, tau2_ortg: float, sigma2_ortg: float, tau2_drtg: float,
                               sigma2_drtg: float, n_teams: int, mean_games: float, margin_sd: Optional[float] = None,
-                              total_sd: Optional[float] = None, n_evaluated: Optional[int] = None) -> None:
+                              total_sd: Optional[float] = None, n_evaluated: Optional[int] = None,
+                              sample_pace: Optional[float] = None, sample_ortg: Optional[float] = None) -> None:
         with self.connect() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO nba_regression (season_id, tau2_ortg, sigma2_ortg, tau2_drtg, sigma2_drtg, "
-                "n_teams, mean_games, updated_at, margin_sd, total_sd, n_evaluated) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "n_teams, mean_games, updated_at, margin_sd, total_sd, n_evaluated, sample_pace, sample_ortg) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (season_id, tau2_ortg, sigma2_ortg, tau2_drtg, sigma2_drtg, n_teams, mean_games, utc_now_iso(),
-                 margin_sd, total_sd, n_evaluated))
+                 margin_sd, total_sd, n_evaluated, sample_pace, sample_ortg))
 
     def get_nba_regression(self, season_id: int) -> Optional[dict[str, float]]:
         with self.connect() as conn:

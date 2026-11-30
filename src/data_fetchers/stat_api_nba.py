@@ -312,13 +312,14 @@ def update_nba_regression(
     games = sorted((g for g in fetch_season_games(season, api_key, fetch=fetch) if g.status == "Final"),
                    key=lambda g: g.day, reverse=True)
     cache = PersistentStatsCache(db)
-    o_samples, d_samples = [], []
+    o_samples, d_samples, p_samples = [], [], []
     for team_id in TEAM_IDS.values():
         mine = [g for g in games if team_id in (g.home_team_id, g.away_team_id)]
         rows = fetch_team_recent_advanced_stats(team_id, season, api_key, n=season_sample_n, fetch=fetch,
                                                 games=mine, stats_cache=cache)
         o_samples.append([r.offensive_rating for r in rows if r.offensive_rating is not None])
         d_samples.append([r.defensive_rating for r in rows if r.defensive_rating is not None])
+        p_samples.append([r.pace for r in rows if r.pace is not None])
     po, pd_ = estimate_params(o_samples), estimate_params(d_samples)
     if po is None or pd_ is None:
         log.warning("STAT-API: för lite data för regression mot ligasnittet (säsong %d) - inget sparat.", season)
@@ -329,9 +330,16 @@ def update_nba_regression(
     # redan sparade i nba_game_team_stats av loopen ovan - inga extra anrop).
     from src.backtest.nba_walkforward import measured_sds, walk_forward
     sds = measured_sds(walk_forward(games, db.get_nba_game_team_stats, TEAM_IDS["DEN"]))
+    # Ligasnitt över EXAKT samma urval som lagens egna snitt (det walk-forward-backtestet validerade).
+    # Live använde tidigare snittet av de 40 SENASTE matcherna som nämnare mot lagens 30-matchers-
+    # pace - när ligans tempo sjunker under säsongen blåste det upp den förväntade totalen.
+    all_p = [x for s_ in p_samples for x in s_]
+    all_o = [x for s_ in o_samples for x in s_]
     db.upsert_nba_regression(season, po.tau2, po.sigma2, pd_.tau2, pd_.sigma2, n_teams, mean_games,
                              margin_sd=sds[0] if sds else None, total_sd=sds[1] if sds else None,
-                             n_evaluated=sds[2] if sds else None)
+                             n_evaluated=sds[2] if sds else None,
+                             sample_pace=sum(all_p) / len(all_p) if all_p else None,
+                             sample_ortg=sum(all_o) / len(all_o) if all_o else None)
     if sds:
         log.info("NBA uppmätt felspridning (walk-forward, %d matcher): marginal %.2f, total %.2f",
                  sds[2], sds[0], sds[1])

@@ -20,6 +20,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Callable, Optional
 
+from src.models.nba_era import LeagueTimeline, adjust_game
 from src.models.nba_model import NbaTeamInputs, predict_nba_game
 from src.models.nba_regression import estimate_params
 
@@ -36,13 +37,25 @@ def walk_forward(
     games: list, stats_for: Callable[[int], Optional[dict]], denver_team_id: int,
 ) -> dict[str, dict[str, list[float]]]:
     """games: STAT-API GameRef (avslutade, med slutresultat). stats_for(game_id) -> {team_id:
-    (pace, ortg, drtg, possessions)} eller None. Returnerar per läge ("raw"/"reg") listor med fel."""
+    (pace, ortg, drtg, possessions)} eller None. Returnerar per läge listor med fel:
+      "raw" = råa 30-matcherssnitt (gamla modellen), "reg" = + regression mot ligasnittet,
+      "era" = + varje historisk match omräknad till ligans nivå inför matchen (src/models/nba_era.py).
+    Strikt utan framtidsläcka: en dags matcher läggs in i historiken först när dagen är slut."""
     games = sorted((g for g in games if g.status == "Final" and g.home_team_score is not None
                     and g.away_team_score is not None), key=lambda g: g.day)
     history: dict[int, list[tuple[int, float, float, float]]] = defaultdict(list)
-    res: dict[str, dict[str, list[float]]] = {"raw": defaultdict(list), "reg": defaultdict(list)}
+    res: dict[str, dict[str, list[float]]] = {m: defaultdict(list) for m in ("raw", "reg", "era")}
     params_cache: dict[int, tuple] = {}
+    rows_by_game = {g.game_id: stats_for(g.game_id) or {} for g in games}
+    timeline = LeagueTimeline([(g.day, v[0], v[1]) for g in games for v in rows_by_game[g.game_id].values()
+                               if v and v[0] is not None and v[1] is not None])
+    pending: list[tuple[int, tuple]] = []
+    current_day = None
     for g in games:
+        if g.day != current_day:
+            for tid, entry in pending:
+                history[tid].append(entry)
+            pending, current_day = [], g.day
         h, a = g.home_team_id, g.away_team_id
         hist_h, hist_a = history[h][-WINDOW:], history[a][-WINDOW:]
         if len(hist_h) >= MIN_PRIOR_GAMES and len(hist_a) >= MIN_PRIOR_GAMES:
@@ -57,19 +70,25 @@ def walk_forward(
             if po is not None and pd_ is not None:
                 margin = g.home_team_score - g.away_team_score
                 total = g.home_team_score + g.away_team_score
-                for mode in ("raw", "reg"):
+                now = timeline.level_before(g.day)
+                for mode in ("raw", "reg", "era"):
+                    if mode == "era" and now is None:
+                        continue
                     teams = []
+                    m_lg, m_pace = (now.ortg, now.pace) if mode == "era" else (lg, lg_pace)
                     for hist in (hist_h, hist_a):
                         n = len(hist)
+                        if mode == "era":
+                            hist = [(x[0], *adjust_game(x[1], x[2], x[3], timeline.level_at(x[0]), now)) for x in hist]
                         o, d = sum(x[2] for x in hist) / n, sum(x[3] for x in hist) / n
-                        if mode == "reg":
-                            o, d = po.shrink(o, lg, n), pd_.shrink(d, lg, n)
+                        if mode in ("reg", "era"):
+                            o, d = po.shrink(o, m_lg, n), pd_.shrink(d, m_lg, n)
                         last10 = hist[-10:]
                         teams.append(NbaTeamInputs(pace_last10=sum(x[1] for x in last10) / len(last10),
                                                    pace_season=sum(x[1] for x in hist) / n, ortg=o, drtg=d,
                                                    is_back_to_back=hist[-1][0] == _prev_day(g.day)))
                     r = predict_nba_game(teams[0], teams[1], [], [], "denver" if h == denver_team_id else "",
-                                         lg_pace, lg)
+                                         m_pace, m_lg)
                     p = min(max(r.h2h_win_prob_home, 1e-6), 1 - 1e-6)
                     won = margin > 0
                     res[mode]["m_err"].append(margin - r.margin)
@@ -77,11 +96,11 @@ def walk_forward(
                     res[mode]["logloss"].append(-math.log(p if won else 1 - p))
                     res[mode]["brier"].append((p - won) ** 2)
                     res[mode]["abs_margin"].append(abs(r.margin))
-        row = stats_for(g.game_id) or {}
+        row = rows_by_game[g.game_id]
         for tid in (h, a):
             v = row.get(tid)
             if v and v[0] is not None and v[1] is not None and v[2] is not None:
-                history[tid].append((g.day, v[0], v[1], v[2]))
+                pending.append((tid, (g.day, v[0], v[1], v[2])))
     return res
 
 

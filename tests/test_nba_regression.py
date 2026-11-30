@@ -109,3 +109,28 @@ def test_db_regression_roundtrip_with_measured_sds(tmp_path):
     r = db.get_nba_regression(2026)
     assert (r["margin_sd"], r["total_sd"], r["n_evaluated"]) == (14.5, 19.2, 232)
     assert db.get_nba_regression(2025) is None
+
+
+def test_walk_forward_era_mode_is_reported_and_strictly_causal():
+    games, stats = _season()
+    res = walk_forward(games, lambda gid: stats.get(gid), denver_team_id=16)
+    assert len(res["era"]["m_err"]) > 0
+    assert len(res["era"]["m_err"]) <= len(res["reg"]["m_err"])
+
+
+def test_db_regression_stores_sample_based_league_averages(tmp_path):
+    db = DatabaseManager(tmp_path / "s.db")
+    db.upsert_nba_regression(2026, 10.0, 120.0, 7.0, 122.0, 30, 24.1, sample_pace=99.9, sample_ortg=112.8)
+    r = db.get_nba_regression(2026)
+    assert (r["sample_pace"], r["sample_ortg"]) == (99.9, 112.8)
+
+
+def test_league_timeline_levels_are_causal_and_adjust_shifts_environment():
+    from src.models.nba_era import LeagueLevel, LeagueTimeline, adjust_game
+    rows = [(20261101, 104.0, 110.0)] * 50 + [(20261125, 97.0, 114.0)] * 50
+    tl = LeagueTimeline(rows)
+    assert tl.level_at(20261101).pace == pytest.approx(104.0)
+    assert tl.level_before(20261125).pace == pytest.approx(104.0)     # matchdagen själv räknas inte
+    assert tl.level_before(20261126).pace == pytest.approx(97.0)
+    p, o, d = adjust_game(104.0, 112.0, 108.0, LeagueLevel(104.0, 110.0), LeagueLevel(97.0, 114.0))
+    assert (p, o, d) == (pytest.approx(97.0), 116.0, 112.0)

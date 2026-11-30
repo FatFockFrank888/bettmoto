@@ -487,3 +487,35 @@ def test_mode_update_db_nba_failure_does_not_crash_run(tmp_path, monkeypatch):
 
     monkeypatch.setattr(app.stat_nba, "update_nba_league_averages", raises)
     app.mode_update_db(db, stat_api_key="FAKEKEY")   # ska inte propagera undantaget
+
+
+def test_mode_live_nba_totals_pass_becomes_shadow_side_pass_stays_live(tmp_path, monkeypatch):
+    """NBA_TOTALS_LIVE=False: en PASS på totalen ska bli ett skuggspel, en PASS på sidan ett förslag."""
+    db = DatabaseManager(tmp_path / "tot.db")
+    db.upsert_nba_league_averages(stat_nba.current_nba_season_id(NOW), 98.0, 113.0)
+    match = UpcomingMatch(
+        event_id="e1", sport="nba", start_time=NOW + timedelta(hours=5), name="Lakers at Celtics",
+        competitors=[{"id": "1", "name": "Boston Celtics", "home_away": "home"},
+                     {"id": "2", "name": "Los Angeles Lakers", "home_away": "away"}], venue_city="Boston")
+    monkeypatch.setattr(app.ef, "fetch_upcoming_matches", lambda sport, now, window_hours=36: [match])
+    monkeypatch.setattr(app.kambi, "fetch_matches", lambda sport: {"paf": []})
+    monkeypatch.setattr(app.kambi, "find_lines", lambda *a, **k: [
+        _ml("a", 0.55, 1.80), _ml("over", 0.5, 1.90, market="totals", line=220.5)])
+    monkeypatch.setattr(app, "aggregate_news", lambda: [])
+    monkeypatch.setattr(app.stat_nba, "fetch_team_games", lambda *a: [])
+    monkeypatch.setattr(app.stat_nba, "build_team_inputs", lambda abbr, season_id, key, is_back_to_back, **kw: {
+        "pace_last10": 99.0, "pace_season": 99.0, "ortg": 112.0, "drtg": 112.0, "is_back_to_back": False,
+        "n_games": 25})
+
+    def fake_eval(**kw):
+        return DecisionResult(match_id="e1", sport="nba", match_name="Lakers at Celtics", market=kw["market"],
+                              selection=kw["selection"], odds=kw["best_price"], no_vig_prob=0.5, model_prob=0.56,
+                              edge_pct=5.0, stake_sek=150.0, stealth_status="PASS", line=kw.get("line"),
+                              pick=kw.get("pick") or kw["selection"], start_time=kw.get("start_time"))
+
+    monkeypatch.setattr(bsel, "evaluate_bet", fake_eval)
+    counts = app.mode_live_nba(db, bankroll_sek=10000, stat_api_key="FAKEKEY", now=NOW)
+    rows = {r["market"]: r for r in db.get_bets_for_match("e1")}
+    assert rows["h2h"]["status"] == "SUGGESTED" and rows["h2h"]["is_shadow"] == 0
+    assert rows["totals"]["status"] == "SHADOW" and rows["totals"]["is_shadow"] == 1
+    assert counts["suggested"] == 1 and counts["shadow"] == 1

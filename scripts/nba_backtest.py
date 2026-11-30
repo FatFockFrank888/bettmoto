@@ -30,11 +30,11 @@ def main() -> None:
     res = walk_forward(games, db.get_nba_game_team_stats, s.TEAM_IDS["DEN"])
     n = len(res["raw"]["m_err"])
     print(f"Säsong {season}: {n} utvärderade matcher (båda lagen >= {MIN_PRIOR_GAMES} tidigare matcher)\n")
-    print(f"{'':30}{'rå modell':>12}{'regression':>12}")
+    print(f"{'':30}{'rå modell':>12}{'regression':>12}{'+ ligenivå':>12}")
     for label, key, fn in (("RMSE marginal (poäng)", "m_err", rmse), ("RMSE total (poäng)", "t_err", rmse),
                            ("Snittfel total (bias)", "t_err", _mean), ("Log-loss vinnare", "logloss", _mean),
                            ("Brier vinnare", "brier", _mean), ("Snitt |förutsagd marginal|", "abs_margin", _mean)):
-        print(f"{label:30}{fn(res['raw'][key]):12.3f}{fn(res['reg'][key]):12.3f}")
+        print(f"{label:30}{fn(res['raw'][key]):12.3f}{fn(res['reg'][key]):12.3f}{fn(res['era'][key]):12.3f}")
     print(f"\nReferens 50/50-gissning: log-loss {-math.log(0.5):.3f}, Brier 0.250")
 
 
