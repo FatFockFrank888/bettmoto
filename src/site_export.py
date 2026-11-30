@@ -107,6 +107,36 @@ def _live_to_json(s: ef.LiveScore) -> dict[str, Any]:
     }
 
 
+def model_vs_market(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
+    """Modell mot marknad på rättade huvudlinjer (WON/LOST; push/void räknas inte). Samma utfall
+    bedöms av båda - den med lägst log-loss/Brier förutsäger bäst. `edge_logloss` = marknadens minus
+    modellens log-loss (positivt = modellen bättre), med standardfel för den parade skillnaden:
+    först när |edge| > 2 standardfel är skillnaden statistiskt säker, inte slump."""
+    import math
+
+    def stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        rows = [r for r in rows if r["status"] in ("WON", "LOST")]
+        n = len(rows)
+        if not n:
+            return {"n": 0}
+        clip = lambda p: min(max(p, 1e-6), 1 - 1e-6)
+        ll_m = [-math.log(clip(r["model_prob"]) if r["status"] == "WON" else 1 - clip(r["model_prob"])) for r in rows]
+        ll_k = [-math.log(clip(r["no_vig_prob"]) if r["status"] == "WON" else 1 - clip(r["no_vig_prob"])) for r in rows]
+        diff = [k - m for k, m in zip(ll_k, ll_m)]
+        mean_d = sum(diff) / n
+        sd = math.sqrt(sum((d - mean_d) ** 2 for d in diff) / (n - 1)) if n > 1 else float("nan")
+        won = [r["status"] == "WON" for r in rows]
+        return {
+            "n": n, "model_logloss": sum(ll_m) / n, "market_logloss": sum(ll_k) / n,
+            "model_brier": sum((r["model_prob"] - w) ** 2 for r, w in zip(rows, won)) / n,
+            "market_brier": sum((r["no_vig_prob"] - w) ** 2 for r, w in zip(rows, won)) / n,
+            "edge_logloss": mean_d, "edge_se": sd / math.sqrt(n) if n > 1 else None,
+        }
+
+    return {"total": stats(snapshots),
+            "by_market": {m: stats([r for r in snapshots if r["market"] == m]) for m in ("h2h", "spreads", "totals")}}
+
+
 def _sport_payload(db: DatabaseManager, sport: str, live_scores: list[ef.LiveScore], now: datetime) -> dict[str, Any]:
     rows = db.get_recent_analyzed_matches(sport=sport, limit=1000)
     real = [r for r in rows if not r.get("is_shadow") and r["status"] != "EXPIRED"]
@@ -120,6 +150,7 @@ def _sport_payload(db: DatabaseManager, sport: str, live_scores: list[ef.LiveSco
         "shadow": [_bet_to_json(r) for r in shadow[:300]],
         "ledger": ledger(real),
         "shadow_ledger": ledger(shadow),
+        "model_vs_market": model_vs_market(db.get_line_snapshots(sport=sport)),
     }
 
 

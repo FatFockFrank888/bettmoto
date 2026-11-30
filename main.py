@@ -289,6 +289,20 @@ def _relevant_injury_facts(facts: list, *names: str) -> list:
     return [f for f in facts if normalize_name(f.entity_name) in targets]
 
 
+def _snapshot_main_lines(db: DatabaseManager, decisions: list, side_a_name: str) -> None:
+    """Modell mot marknad: ETT utfall per huvudlinje sparas för utvärdering (db_manager.line_snapshots):
+    sida a (hemmalaget/spelare A) för h2h och handikapp, Över för totalen - motsatt sida är samma
+    information speglad och skulle bara dubbelräknas."""
+    rows = [{"match_id": d.match_id, "sport": d.sport, "market": d.market, "selection": d.selection, "pick": d.pick,
+             "line": d.line, "model_prob": d.model_prob, "no_vig_prob": d.no_vig_prob, "odds": d.odds,
+             "start_time": d.start_time}
+            for d in decisions if d.is_main_line and d.pick in (side_a_name, "Over")]
+    try:
+        db.upsert_line_snapshots(rows)
+    except Exception:
+        log.exception("Kunde inte spara huvudlinjer för utvärdering - påverkar inte spelen.")
+
+
 def _record_selection(sel, db, telegram_token, telegram_chat_id, counts: dict[str, int], label: str) -> None:
     """Persisterar bet_selector:s val: PASS -> förslag (Telegram + sajt), bästa nära-miss -> skuggspel."""
     for note in sel.notes:
@@ -461,6 +475,7 @@ def mode_live_tennis(
                                                      line_model, match.name, surface, best_of),
                 )
                 decisions = evaluate_lines(lines, _tennis_prob_fn(result, line_model), ctx)
+                _snapshot_main_lines(db, decisions, name_a)
                 counts["analyzed"] += 1
                 counts["lines_evaluated"] += len(decisions)
                 _record_selection(select_bets(decisions), db, telegram_token, telegram_chat_id, counts,
@@ -803,6 +818,7 @@ def mode_live_nba(
                 analysis_for=_nba_analysis_fn(names, games, logos, result),
             )
             decisions = evaluate_lines(lines, _nba_prob_fn(result), ctx)
+            _snapshot_main_lines(db, decisions, home["name"])
             counts["analyzed"] += 1
             counts["lines_evaluated"] += len(decisions)
             selection = select_bets(decisions)

@@ -107,6 +107,25 @@ CREATE TABLE IF NOT EXISTS nba_regression (
     sample_ortg REAL
 );
 
+-- Modell mot marknad (2026-11-30): HUVUDLINJERNA per match (h2h, huvudhandikapp, huvudtotal) med
+-- modellens och marknadens sannolikhet, senaste värdet före matchstart. Rättas som spel. Ger tusentals
+-- jämförbara datapunkter (modellens log-loss mot marknadens) i stället för bara de få spel som läggs.
+CREATE TABLE IF NOT EXISTS line_snapshots (
+    match_id TEXT NOT NULL,
+    sport TEXT NOT NULL,
+    market TEXT NOT NULL,
+    selection TEXT NOT NULL,
+    pick TEXT,
+    line REAL,
+    model_prob REAL NOT NULL,     -- villkorad på ej push (samma som beslutet)
+    no_vig_prob REAL NOT NULL,
+    odds REAL NOT NULL,
+    start_time TEXT,
+    updated_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'OPEN',   -- OPEN -> WON/LOST/VOID
+    PRIMARY KEY (match_id, market, selection)
+);
+
 -- Generisk key-value-lagring (FAS: "Ta spelet", Telegram-polling) - just nu bara
 -- telegram_last_update_id (Telegrams getUpdates kräver ett offset för att inte bearbeta samma
 -- knapptryck två gånger - se src/notifications/telegram_sender.py:poll_callback_queries).
@@ -464,6 +483,41 @@ class DatabaseManager:
                 (status, profit_sek, match_id, market, selection),
             )
             return cur.rowcount == 1
+
+    def upsert_line_snapshots(self, rows: Sequence[Mapping[str, Any]], now: Optional[datetime] = None) -> int:
+        """Skriver/uppdaterar huvudlinjer. En rad vars match redan startat (eller som redan rättats)
+        ändras aldrig - det sista värdet FÖRE start är det som utvärderas."""
+        now = now or datetime.now(timezone.utc)
+        payload = []
+        for r in rows:
+            start = parse_utc(r.get("start_time"))
+            if start is not None and start <= now:
+                continue
+            payload.append((r["match_id"], r["sport"], r["market"], r["selection"], r.get("pick"), r.get("line"),
+                            r["model_prob"], r["no_vig_prob"], r["odds"], r.get("start_time"), now.isoformat()))
+        with self.connect() as conn:
+            conn.executemany(
+                "INSERT INTO line_snapshots (match_id, sport, market, selection, pick, line, model_prob, no_vig_prob, "
+                "odds, start_time, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(match_id, market, selection) DO UPDATE SET pick=excluded.pick, line=excluded.line, "
+                "model_prob=excluded.model_prob, no_vig_prob=excluded.no_vig_prob, odds=excluded.odds, "
+                "start_time=excluded.start_time, updated_at=excluded.updated_at WHERE line_snapshots.status = 'OPEN'",
+                payload)
+        return len(payload)
+
+    def get_line_snapshots(self, status: Optional[str] = None, sport: Optional[str] = None) -> list[dict[str, Any]]:
+        sql, args = "SELECT * FROM line_snapshots WHERE 1=1", []
+        if status:
+            sql, args = sql + " AND status = ?", args + [status]
+        if sport:
+            sql, args = sql + " AND sport = ?", args + [sport]
+        with self.connect() as conn:
+            return [dict(r) for r in conn.execute(sql, args).fetchall()]
+
+    def set_line_snapshot_status(self, match_id: str, market: str, selection: str, status: str) -> None:
+        with self.connect() as conn:
+            conn.execute("UPDATE line_snapshots SET status = ? WHERE match_id = ? AND market = ? AND selection = ?",
+                         (status, match_id, market, selection))
 
     def get_setting(self, key: str) -> Optional[str]:
         with self.connect() as conn:

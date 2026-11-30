@@ -16,7 +16,7 @@ from typing import Optional
 from zoneinfo import ZoneInfo
 
 from src.database.db_manager import DatabaseManager, parse_utc
-from src.site_export import ledger
+from src.site_export import ledger, model_vs_market
 
 SITE_URL = "https://fatfockfrank888.github.io/bettmoto/"
 _SWE = ZoneInfo("Europe/Stockholm")
@@ -44,7 +44,8 @@ def build_summary(db: DatabaseManager, now: Optional[datetime] = None) -> str:
         suggested = [r for r in real if r["status"] == "SUGGESTED"]
         total = ledger(real)["total"]
         shadow_total = ledger([r for r in rows if r["sport"] == sport and r.get("is_shadow")])["total"]
-        if not (settled_y or open_bets or suggested or total["n"] or shadow_total["n"]):
+        if not (settled_y or open_bets or suggested or total["n"] or shadow_total["n"]
+                or db.get_line_snapshots(sport=sport)):
             continue
         any_activity = True
         lines.append("")
@@ -61,6 +62,12 @@ def build_summary(db: DatabaseManager, now: Optional[datetime] = None) -> str:
             hit = f"{total['hit_rate_pct']:.0f} %" if total["hit_rate_pct"] is not None else "–"
             roi = f"{total['roi_pct']:+.1f} %" if total["roi_pct"] is not None else "–"
             lines.append(f"Hittills: {total['n']} avgjorda · träff {hit} · ROI {roi} · {_kr(total['profit_sek'])}")
+        mvm = model_vs_market(db.get_line_snapshots(sport=sport))["total"]
+        if mvm["n"]:
+            se = mvm.get("edge_se")
+            verdict = ("modellen bättre" if mvm["edge_logloss"] > 0 else "marknaden bättre")                 if se is not None and abs(mvm["edge_logloss"]) > 2 * se else "ej säkert än"
+            lines.append(f"Modell mot marknad: {mvm['n']} linjer, log-loss {mvm['model_logloss']:.3f} mot "
+                         f"{mvm['market_logloss']:.3f} ({verdict})")
         if shadow_total["n"]:
             lines.append(f"Skuggspel: {shadow_total['n']} avgjorda · {_kr(shadow_total['profit_sek'])} (100 kr/st)")
     if not any_activity:

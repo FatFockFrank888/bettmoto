@@ -32,7 +32,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
 from src.data_fetchers.espn_fetcher import NBA_SCOREBOARD, TENNIS_SCOREBOARD, TENNIS_SINGLES_SLUG
-from src.database.db_manager import DatabaseManager
+from src.database.db_manager import DatabaseManager, parse_utc
 from src.sheets_sync.webhook_sender import PostFn, http_post_json, send_grade_update
 from src.utils.entity_resolver import normalize_name
 from src.utils.net_utils import FetchJson, http_get_json
@@ -241,8 +241,12 @@ def grade_pending_bets(
               "expired": db.expire_stale_suggestions(now)}
     pending = db.get_matches_by_status("PENDING") + db.get_matches_by_status("SHADOW")
 
+    # Modell mot marknad: huvudlinjer vars match har startat rättas med samma logik (db.line_snapshots).
+    snapshots = [r for r in db.get_line_snapshots(status="OPEN")
+                 if (st := parse_utc(r.get("start_time"))) is not None
+                 and now - timedelta(days=GRADE_LOOKBACK_DAYS) <= st <= now]
     ids_by_espn_sport: dict[str, set[str]] = {}
-    for bet in pending:
+    for bet in pending + snapshots:
         if bet["sport"] == "nba":
             ids_by_espn_sport.setdefault("nba", set()).add(bet["match_id"])
         else:
@@ -292,4 +296,13 @@ def grade_pending_bets(
                     bet["match_id"], bet["market"], bet["selection"], outcome.status,
                 )
                 counts["grade_webhook_failed"] = counts.get("grade_webhook_failed", 0) + 1
+    counts["graded_snapshots"] = 0
+    for snap in snapshots:
+        comp = comps.get(snap["match_id"])
+        if comp is None:
+            continue
+        outcome = grade_bet(comp, {**snap, "stake_sek": 100.0})
+        if outcome is not None:
+            db.set_line_snapshot_status(snap["match_id"], snap["market"], snap["selection"], outcome.status)
+            counts["graded_snapshots"] += 1
     return counts

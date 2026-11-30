@@ -441,7 +441,8 @@ def test_grade_pending_bets_won_lost_and_void_walkover_retirement(tmp_path):
 
     counts = grade_pending_bets(db, now=NOW, fetch=fake_fetch)
     # m5 (spreads, legacy-rad utan sparad linje) finns inte i facit -> not_found, lämnas PENDING.
-    assert counts == {"graded": 4, "graded_shadow": 0, "ungradeable_market": 0, "not_found": 1, "expired": 0}
+    assert counts == {"graded": 4, "graded_shadow": 0, "ungradeable_market": 0, "not_found": 1, "expired": 0,
+                      "graded_snapshots": 0}
 
     results = {r["match_id"]: r for r in db.get_matches_by_status("WON") + db.get_matches_by_status("LOST")
               + db.get_matches_by_status("VOID")}

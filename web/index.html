@@ -455,9 +455,30 @@ function ledgerHtml(L, rows, shadow) {
     ${shadow ? '<div class="note">Skuggspel = bästa nära-missen per match (edge över 0 men under 3.2 %-golvet). Skickas aldrig live – de spåras bara för att se om golvet ligger rätt.</div>' : ""}`;
 }
 
+function mvmHtml(M) {
+  if (!M || !M.total || !M.total.n) {
+    return `<div class="card mt"><h2 class="sec">Modell mot marknad</h2><div class="sub">Huvudlinjerna för varje analyserad match
+      sparas och rättas. Jämförelsen visas när de första matcherna är avgjorda. Den bygger på många fler
+      datapunkter än de spel som faktiskt läggs.</div></div>`;
+  }
+  const row = (label, s) => !s || !s.n ? "" : `<tr><td>${label}</td><td class="r">${s.n}</td>
+    <td class="r">${s.model_logloss.toFixed(4)}</td><td class="r">${s.market_logloss.toFixed(4)}</td>
+    <td class="r ${s.edge_logloss > 0 ? "pos" : "neg"}">${s.edge_logloss > 0 ? "+" : ""}${s.edge_logloss.toFixed(4)}</td>
+    <td class="r">${s.edge_se != null ? "± " + (2 * s.edge_se).toFixed(4) : "–"}</td>
+    <td>${s.edge_se != null && Math.abs(s.edge_logloss) > 2 * s.edge_se ? (s.edge_logloss > 0 ? "Modellen bättre" : "Marknaden bättre") : "Ej säkert än"}</td></tr>`;
+  return `<div class="card mt"><h2 class="sec">Modell mot marknad <span class="n">${M.total.n} rättade huvudlinjer</span></h2>
+    <div class="tablewrap"><table>
+      <tr><th>Marknad</th><th class="r">Linjer</th><th class="r">Log-loss modell</th><th class="r">Log-loss marknad</th>
+        <th class="r">Fördel modell</th><th class="r">Osäkerhet (95 %)</th><th>Slutsats</th></tr>
+      ${row("Alla", M.total)}${row(MARKET.h2h, M.by_market.h2h)}${row(MARKET.spreads, M.by_market.spreads)}${row(MARKET.totals, M.by_market.totals)}
+    </table></div>
+    <div class="note">Lägre log-loss = bättre förutsägelse. Båda bedöms på exakt samma utfall. Först när fördelen är större än osäkerheten
+    är skillnaden statistiskt säker – det är det enda ärliga beviset för att modellen slår marknaden.</div></div>`;
+}
+
 function render() {
   renderSpel(); renderAnalys();
-  document.getElementById("bokforing").innerHTML = ledgerHtml(data.ledger, data.bets, false);
+  document.getElementById("bokforing").innerHTML = ledgerHtml(data.ledger, data.bets, false) + mvmHtml(data.model_vs_market);
   document.getElementById("skugga").innerHTML = ledgerHtml(data.shadow_ledger, data.shadow || [], true);
   document.getElementById("c-skugga").textContent = (data.shadow || []).filter(s => s.status === "SHADOW").length || "";
 }

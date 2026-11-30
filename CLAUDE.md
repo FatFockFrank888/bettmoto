@@ -236,6 +236,14 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   kvar som reserv. Live Tennis API skyddas av en dagsbudget i databasen (`LIVE_TENNIS_DAILY_BUDGET`
   = 90 < gratisgränsen 100) oavsett hur många körningar som startas.
 
+## 12. MODELL MOT MARKNAD (2026-11-30)
+- Varje analyserad matchs HUVUDLINJER (sida a / Över, ett utfall per linje) sparas i
+  `line_snapshots` med modellens och marknadens sannolikhet - senaste värdet FÖRE start, frusna
+  efter start. Grader rättar dem (`graded_snapshots`). `site_export.model_vs_market` jämför
+  log-loss/Brier på samma utfall + standardfel för skillnaden ("Modellen bättre" först när
+  fördelen > 2 SE). Visas under Bokföring och i den dagliga Telegram-sammanfattningen. Detta är det
+  snabba beviset (hundratals linjer/vecka) för om modellen slår marknaden, inte de få lagda spelen.
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.
