@@ -74,6 +74,8 @@ def build_summary(db: DatabaseManager, now: Optional[datetime] = None) -> str:
         lines.append("")
         lines.append("Inga spel eller förslag ännu – boten letar var 30:e minut.")
     lines.append("")
+    from src.notifications.health import health_line
+    lines.append(health_line(db, now))
     lines.append(f"Öppna appen: {SITE_URL}")
     return "\n".join(lines)
 

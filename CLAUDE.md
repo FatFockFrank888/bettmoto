@@ -253,6 +253,14 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   validerat på nyare: alla strikt korrekta mått bättre (se modulkommentaren). En sänkning av
   serve-sannolikheterna testades först och förkastades. main.py använder TOUR_FORM_SD[tur].
 
+## 14. DRIFTHÄLSA OCH DAGLIG UTLÖSARE (2026-11-30)
+- `update-db.yml` startas nu också av Apps Script `tickDaily` (Day timer 07-08 svensk tid,
+  `repository_dispatch` types [tick-daily]) - GitHubs schema är opålitligt. Morgonsammanfattningen
+  skickas högst en gång per dygn (`daily_summary_YYYYMMDD` i app_settings).
+- `src/notifications/health.py`: varje live-körning loggas (`run_log`, 200 senaste); systemfel
+  (saknad regression, saknade skadelistor, STAT-API nere, >= 3 fel) larmas via Telegram, högst en
+  gång per problemtyp och 6 h. Morgonsammanfattningen har en driftrad (körningar senaste dygnet).
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.

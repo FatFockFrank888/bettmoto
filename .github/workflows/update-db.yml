@@ -6,6 +6,9 @@ on:
   schedule:
     - cron: "13 6 * * *"
   workflow_dispatch: {}
+  # Pålitlig utlösare: Apps Scripts tidsstyrda tickDaily (se Code.gs / SETUP.md).
+  repository_dispatch:
+    types: [tick-daily]
 
 concurrency:
   group: bettmoto-run

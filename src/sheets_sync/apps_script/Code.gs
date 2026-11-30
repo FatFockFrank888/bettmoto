@@ -153,8 +153,11 @@ function _dispatchBetTaken(sport, matchId, market, selection) {
 // repository_dispatch - Google kör dem garanterat, gratis, med samma GITHUB_PAT som "Ta spelet".
 //   tick30: var 30:e minut -> live-and-grade.yml (analys, rättning, sajt)
 //   tick5:  var 5:e minut  -> poll-telegram.yml (Telegram-knapptryck)
+//   tickDaily: en gång per dygn (07-08 svensk tid) -> update-db.yml (spelarstatistik, NBA-regression,
+//              morgonsammanfattning i Telegram) - samma skäl: GitHubs schema är opålitligt.
 function tick30() { _dispatchEvent("tick30", {}); }
 function tick5() { _dispatchEvent("tick5", {}); }
+function tickDaily() { _dispatchEvent("tick-daily", {}); }
 
 function _dispatchEvent(eventType, payload) {
   const pat = PropertiesService.getScriptProperties().getProperty("GITHUB_PAT");

@@ -847,6 +847,26 @@ def mode_live_nba(
     return counts
 
 
+def _record_health(db: DatabaseManager, nba_counts: dict, tennis_counts: dict,
+                   telegram_token: Optional[str], telegram_chat_id: Optional[str]) -> None:
+    """Drifthälsa (src/notifications/health.py): logga körningen och larma via Telegram vid systemfel.
+    Får aldrig stoppa körningen."""
+    try:
+        from src.notifications import health
+        health.record_run(db, nba_counts, tennis_counts)
+        problems = health.detect_problems(nba_counts, tennis_counts)
+        if problems:
+            log.warning("Drifthälsa: %s", [t for _, t in problems])
+        if problems and telegram_token and telegram_chat_id:
+            from src.notifications.telegram_sender import TELEGRAM_API
+            from src.sheets_sync.webhook_sender import http_post_json
+            health.alert(db, problems, lambda text: http_post_json(
+                TELEGRAM_API.format(token=telegram_token, method="sendMessage"),
+                {"chat_id": telegram_chat_id, "text": text}) is not None)
+    except Exception:
+        log.exception("Drifthälsa: kunde inte logga/larma - påverkar inte analysen.")
+
+
 def main() -> None:
     load_dotenv()
     parser = argparse.ArgumentParser(description="BettMoto - kvantitativ sportbettingmotor")
@@ -894,6 +914,7 @@ def main() -> None:
         nba_counts = mode_live_nba(db, bankroll_sek, stat_api_key=stat_api_key,
                                    telegram_token=telegram_token, telegram_chat_id=telegram_chat_id)
         log.info("live (NBA): %s", nba_counts)
+        _record_health(db, nba_counts, tennis_counts, telegram_token, telegram_chat_id)
     elif args.mode == "build-site":
         mode_build_site(db, webhook_url=webhook_url, take_secret=os.environ.get("TAKE_SECRET") or None)
     elif args.mode == "daily-summary":
@@ -901,8 +922,16 @@ def main() -> None:
             log.warning("daily-summary: TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID saknas - hoppar över.")
         else:
             from src.notifications.daily_summary import send_daily_summary
-            ok = send_daily_summary(db, telegram_token, telegram_chat_id)
-            log.info("daily-summary: %s", "skickad" if ok else "kunde INTE skickas")
+            # Högst EN sammanfattning per dygn - update-db kan startas både av GitHubs schema och av
+            # Apps Scripts tickDaily samma morgon.
+            today_key = f"daily_summary_{datetime.now(ZoneInfo('Europe/Stockholm')).strftime('%Y%m%d')}"
+            if db.get_setting(today_key):
+                log.info("daily-summary: redan skickad idag - hoppar över.")
+            else:
+                ok = send_daily_summary(db, telegram_token, telegram_chat_id)
+                if ok:
+                    db.set_setting(today_key, datetime.now(timezone.utc).isoformat())
+                log.info("daily-summary: %s", "skickad" if ok else "kunde INTE skickas")
     elif args.mode == "poll-telegram":
         if not telegram_token or not telegram_chat_id:
             log.warning("poll-telegram: TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID saknas - hoppar över.")

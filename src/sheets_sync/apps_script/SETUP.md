@@ -113,6 +113,8 @@ stället (gratis, garanterat), med samma `GITHUB_PAT` som "Ta spelet" redan anv�
 3. **Add Trigger** igen: funktion `tick5`, Time-driven, Minutes timer, **Every 5 minutes** -> Save.
 4. Första gången ber Google om behörighet att anropa externa tjänster (UrlFetch) - godkänn med ditt
    eget konto.
+4b. **Add Trigger** en tredje gång: funktion `tickDaily`, Time-driven, **Day timer**,
+   **7am to 8am** -> Save (startar den dagliga uppdateringen + morgonsammanfattningen).
 5. Kontroll: inom 5 minuter ska "Kolla Telegram-knapptryck" synas under Actions i repot med
    händelsen `repository_dispatch`.
 
