@@ -27,6 +27,7 @@ from src.sheets_sync.webhook_sender import PostFn, http_post_json
 log = logging.getLogger(__name__)
 
 TELEGRAM_API = "https://api.telegram.org/bot{token}/{method}"
+SITE_URL = "https://fatfockfrank888.github.io/bettmoto/"
 MAX_CALLBACK_DATA_BYTES = 64
 
 
@@ -60,6 +61,8 @@ def format_suggestion_text(decision: DecisionResult) -> str:
     ]
     if decision.p_push > 0:
         lines.append(f"Push-risk {decision.p_push * 100:.1f} % (heltalslinje)")
+    # Direktlänk till sajtens analysflik för rätt sport (underlaget bakom spelet: serier, faktorer, priser)
+    lines.append(f"📊 Analys: {SITE_URL}?sport={decision.sport}#analys")
     return "\n".join(lines)
 
 

@@ -16,9 +16,8 @@ from typing import Optional
 from zoneinfo import ZoneInfo
 
 from src.database.db_manager import DatabaseManager, parse_utc
+from src.notifications.telegram_sender import SITE_URL  # en enda källa för sajtens adress
 from src.site_export import ledger, model_vs_market
-
-SITE_URL = "https://fatfockfrank888.github.io/bettmoto/"
 _SWE = ZoneInfo("Europe/Stockholm")
 _SPORT_LABEL = {"nba": "🏀 NBA", "tennis": "🎾 Tennis"}
 _STATUS_ICON = {"WON": "✅", "LOST": "❌", "VOID": "↩️"}

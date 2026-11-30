@@ -61,3 +61,17 @@ def test_model_vs_market_logloss_and_significance():
     assert t["edge_logloss"] == pytest.approx(math.log(0.7) - math.log(0.6))   # modellen bättre här
     assert m["by_market"]["totals"] == {"n": 0}
     assert model_vs_market([])["total"] == {"n": 0}
+
+
+def test_moved_main_line_replaces_old_snapshot_no_double_count(tmp_path):
+    """Granskningsfynd: huvudlinjen -5.5 -> -6.5 före start ska ge EN rad, inte två."""
+    db = DatabaseManager(tmp_path / "m.db")
+    db.upsert_line_snapshots([_snap(market="spreads", sel="Boston Celtics -5.5", pick="Boston Celtics", line=-5.5)], now=NOW)
+    db.upsert_line_snapshots([_snap(market="spreads", sel="Boston Celtics -6.5", pick="Boston Celtics", line=-6.5),
+                              _snap(market="totals", sel="Over 220.5", pick="Over", line=220.5)], now=NOW)
+    rows = {(r["market"], r["selection"]) for r in db.get_line_snapshots()}
+    assert rows == {("spreads", "Boston Celtics -6.5"), ("totals", "Over 220.5")}
+    # en redan rättad rad rörs aldrig
+    db.set_line_snapshot_status("m1", "spreads", "Boston Celtics -6.5", "WON")
+    db.upsert_line_snapshots([_snap(market="spreads", sel="Boston Celtics -7.5", pick="Boston Celtics", line=-7.5)], now=NOW)
+    assert ("spreads", "Boston Celtics -6.5") in {(r["market"], r["selection"]) for r in db.get_line_snapshots()}

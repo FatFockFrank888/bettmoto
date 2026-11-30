@@ -212,7 +212,11 @@ const TAKE_SECRET = "__TAKE_SECRET__";
 const MARKET = {h2h: "Matchvinnare", spreads: "Handikapp", totals: "Totalt"};
 const BOOK = {paf: "Paf", svenskaspel: "Svenska Spel", atg: "ATG"};
 const STATUS = {SUGGESTED: "FÖRSLAG", PENDING: "ÖPPET", WON: "VUNNET", LOST: "FÖRLORAT", VOID: "VOID", SHADOW: "SKUGGA"};
-let sport = "nba", view = "spel", data = null;
+// Direktlänkar (t.ex. från Telegram): ?sport=tennis#analys öppnar rätt sport och flik direkt.
+const VIEWS = ["spel", "analys", "bokforing", "skugga"];
+let sport = new URLSearchParams(location.search).get("sport") === "tennis" ? "tennis" : "nba";
+let view = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "spel";
+let data = null;
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 const kr = v => v == null ? "–" : `${v > 0 ? "+" : ""}${Math.round(v).toLocaleString("sv-SE")} kr`;
@@ -500,14 +504,20 @@ async function load() {
 document.getElementById("sport-pill").addEventListener("click", ev => {
   const b = ev.target.closest("button"); if (!b) return;
   document.querySelectorAll("#sport-pill button").forEach(x => x.classList.toggle("active", x === b));
-  sport = b.dataset.sport; load();
+  sport = b.dataset.sport; history.replaceState(null, "", `?sport=${sport}#${view}`); load();
 });
+function showView(v) {
+  view = v;
+  document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("active", x.dataset.view === v));
+  document.querySelectorAll(".view").forEach(el => el.classList.toggle("active", el.id === "v-" + v));
+  history.replaceState(null, "", `?sport=${sport}#${v}`);
+}
 document.getElementById("tabs").addEventListener("click", ev => {
   const b = ev.target.closest("button"); if (!b) return;
-  view = b.dataset.view;
-  document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("active", x === b));
-  document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === "v-" + view));
+  showView(b.dataset.view);
 });
+document.querySelectorAll("#sport-pill button").forEach(x => x.classList.toggle("active", x.dataset.sport === sport));
+showView(view);
 load();
 setInterval(load, REFRESH_MS);
 

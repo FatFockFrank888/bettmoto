@@ -57,3 +57,41 @@ def test_workflow_and_apps_script_have_daily_tick():
     root = Path(__file__).resolve().parents[1]
     assert "types: [tick-daily]" in (root / ".github/workflows/update-db.yml").read_text(encoding="utf-8")
     assert "function tickDaily()" in (root / "src/sheets_sync/apps_script/Code.gs").read_text(encoding="utf-8")
+
+
+def test_self_heal_recomputes_only_stale_regression(tmp_path, monkeypatch):
+    import main as app
+    db = DatabaseManager(tmp_path / "s.db")
+    calls = []
+    monkeypatch.setattr(app.stat_nba, "update_nba_league_averages", lambda db, key: calls.append("lg") or True)
+    monkeypatch.setattr(app.stat_nba, "update_nba_regression", lambda db, key: calls.append("reg") or True)
+    now = datetime.now(timezone.utc)
+    app._self_heal_before_live(db, "KEY", now)                                   # saknas -> räkna om
+    assert calls == ["lg", "reg"]
+    db.upsert_nba_regression(app.stat_nba.current_nba_season_id(now), 10.0, 120.0, 7.0, 122.0, 30, 24.0)
+    calls.clear()
+    app._self_heal_before_live(db, "KEY", now)                                   # färsk -> inget
+    assert calls == []
+    app._self_heal_before_live(db, "KEY", now + timedelta(hours=27))             # gammal -> räkna om
+    assert calls == ["lg", "reg"]
+    app._self_heal_before_live(db, None, now + timedelta(hours=27))              # ingen nyckel -> inget
+    assert calls == ["lg", "reg"]
+    monkeypatch.setattr(app.stat_nba, "update_nba_regression", lambda db, key: 1 / 0)
+    app._self_heal_before_live(db, "KEY", now + timedelta(hours=27))             # fel sväljs
+
+
+def test_daily_summary_sent_at_most_once_per_day(tmp_path, monkeypatch):
+    import main as app
+    import src.notifications.daily_summary as ds
+    db = DatabaseManager(tmp_path / "d.db")
+    sent = []
+    monkeypatch.setattr(ds, "send_daily_summary", lambda db, tok, chat: sent.append(1) or True)
+    app._send_daily_summary_once(db, "T", "C")
+    app._send_daily_summary_once(db, "T", "C")
+    assert sent == [1]
+    monkeypatch.setattr(ds, "send_daily_summary", lambda db, tok, chat: False)
+    db2 = DatabaseManager(tmp_path / "e.db")
+    app._send_daily_summary_once(db2, "T", "C")                                  # misslyckad -> ingen spärr
+    monkeypatch.setattr(ds, "send_daily_summary", lambda db, tok, chat: sent.append(2) or True)
+    app._send_daily_summary_once(db2, "T", "C")
+    assert sent == [1, 2]

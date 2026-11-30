@@ -23,8 +23,10 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   // Bara GET mot vår egen sajt - "Ta spelet" (POST till Apps Script) och extern bilddata rörs aldrig.
   if (req.method !== "GET" || url.origin !== self.location.origin) return;
+  // no-cache: förbi webbläsarens HTTP-cache (GitHub Pages skickar max-age=600) - alltid senaste versionen
+  // från servern när nätet finns (granskningsfynd), cachen används bara offline.
   event.respondWith(
-    fetch(req).then((resp) => {
+    fetch(req, {cache: "no-cache"}).then((resp) => {
       if (resp.ok) {
         const copy = resp.clone();
         const key = url.pathname.endsWith("data.json") ? url.origin + url.pathname : req;   // utan ?t=

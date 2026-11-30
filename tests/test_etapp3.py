@@ -205,6 +205,8 @@ def test_telegram_text_contains_everything_needed_to_place_the_bet():
         assert part in txt
     tennis = format_suggestion_text(_decision(sport="tennis", market="totals", selection="Over 21.5", line=21.5))
     assert "Totalt: Over 21.5 games" in tennis
+    assert "📊 Analys: https://fatfockfrank888.github.io/bettmoto/?sport=tennis#analys" in tennis
+    assert "?sport=nba#analys" in txt
 
 
 # ================================================================ grader

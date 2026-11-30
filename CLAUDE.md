@@ -260,6 +260,15 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
 - `src/notifications/health.py`: varje live-körning loggas (`run_log`, 200 senaste); systemfel
   (saknad regression, saknade skadelistor, STAT-API nere, >= 3 fel) larmas via Telegram, högst en
   gång per problemtyp och 6 h. Morgonsammanfattningen har en driftrad (körningar senaste dygnet).
+- **Självläkning i live** (granskningsfynd): concurrency-gruppen `bettmoto-run` behåller bara EN
+  väntande körning - en ny väntande ersätter den gamla, så en tick-daily-körning kan försvinna.
+  Därför räknar `main._self_heal_before_live` om NBA-ligasnitt + regression om de saknas eller är
+  äldre än 26 h, och live skickar morgonsammanfattningen som reserv efter 08:30 svensk tid (samma
+  dygnsspärr, aldrig dubbelt).
+- `line_snapshots`: när huvudlinjen flyttas ersätts den gamla OPEN-raden för samma match/marknad/
+  sida (annars räknades samma utfall två gånger i modell mot marknad).
+- Sajten: `sw.js` hämtar med `cache: "no-cache"` (förbi GitHub Pages max-age=600); direktlänkar
+  `?sport=nba|tennis#spel|analys|bokforing|skugga`. Telegram-förslagen har en "📊 Analys"-länk dit.
 
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.

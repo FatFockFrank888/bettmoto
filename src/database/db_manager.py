@@ -496,6 +496,12 @@ class DatabaseManager:
             payload.append((r["match_id"], r["sport"], r["market"], r["selection"], r.get("pick"), r.get("line"),
                             r["model_prob"], r["no_vig_prob"], r["odds"], r.get("start_time"), now.isoformat()))
         with self.connect() as conn:
+            # Huvudlinjen kan flytta före start (-5.5 -> -6.5) - då är den gamla raden inaktuell och
+            # skulle dubbelräkna matchen i model_vs_market (granskningsfynd). Bara OPEN-rader tas bort.
+            conn.executemany(
+                "DELETE FROM line_snapshots WHERE match_id = ? AND market = ? AND pick IS ? AND selection <> ? "
+                "AND status = 'OPEN'",
+                [(p[0], p[2], p[4], p[3]) for p in payload])
             conn.executemany(
                 "INSERT INTO line_snapshots (match_id, sport, market, selection, pick, line, model_prob, no_vig_prob, "
                 "odds, start_time, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "

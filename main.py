@@ -95,7 +95,7 @@ import logging
 import os
 import random
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 from zoneinfo import ZoneInfo
 
@@ -847,6 +847,49 @@ def mode_live_nba(
     return counts
 
 
+_SWE_ZONE = ZoneInfo("Europe/Stockholm")
+SUMMARY_FALLBACK_AFTER = datetime.strptime("08:30", "%H:%M").time()
+REGRESSION_MAX_AGE = 26   # timmar - äldre än ett dygn + marginal = den dagliga uppdateringen har uteblivit
+
+
+def _send_daily_summary_once(db: DatabaseManager, telegram_token: str, telegram_chat_id: str) -> None:
+    """Högst EN morgonsammanfattning per dygn (svensk tid) - kan anropas av update-db (GitHubs schema
+    och Apps Scripts tickDaily) och av live-körningens självläkning utan att den skickas två gånger."""
+    from src.notifications.daily_summary import send_daily_summary
+    today_key = f"daily_summary_{datetime.now(_SWE_ZONE).strftime('%Y%m%d')}"
+    if db.get_setting(today_key):
+        log.info("daily-summary: redan skickad idag - hoppar över.")
+        return
+    ok = send_daily_summary(db, telegram_token, telegram_chat_id)
+    if ok:
+        db.set_setting(today_key, datetime.now(timezone.utc).isoformat())
+    log.info("daily-summary: %s", "skickad" if ok else "kunde INTE skickas")
+
+
+def _self_heal_before_live(db: DatabaseManager, stat_api_key: Optional[str], now: Optional[datetime] = None) -> None:
+    """GitHubs concurrency-kö behåller bara EN väntande körning per grupp - en update-db (tickDaily) som
+    köas medan en analys pågår kan ersättas av nästa tick5 och försvinna (granskningsfynd). Är NBA-
+    regressionen äldre än REGRESSION_MAX_AGE räknar live-körningen därför om den själv (ligasnitt +
+    regression - sekunder, all matchstatistik ligger redan i databasen). Tennisdatan uppdateras inte
+    här (tung); en missad dag där påverkar bara Elo/form marginellt. Får aldrig stoppa körningen."""
+    if not stat_api_key:
+        return
+    now = now or datetime.now(timezone.utc)
+    try:
+        season = stat_nba.current_nba_season_id(now)
+        reg = db.get_nba_regression(season)
+        from src.database.db_manager import parse_utc
+        updated = parse_utc(reg.get("updated_at")) if reg else None
+        if updated is not None and now - updated <= timedelta(hours=REGRESSION_MAX_AGE):
+            return
+        log.warning("Självläkning: NBA-regressionen är %s - räknar om den i live-körningen.",
+                    "saknad" if updated is None else f"{(now - updated).total_seconds() / 3600:.0f} h gammal")
+        stat_nba.update_nba_league_averages(db, stat_api_key)
+        stat_nba.update_nba_regression(db, stat_api_key)
+    except Exception:
+        log.exception("Självläkning: kunde inte räkna om NBA-regressionen - fortsätter med det som finns.")
+
+
 def _record_health(db: DatabaseManager, nba_counts: dict, tennis_counts: dict,
                    telegram_token: Optional[str], telegram_chat_id: Optional[str]) -> None:
     """Drifthälsa (src/notifications/health.py): logga körningen och larma via Telegram vid systemfel.
@@ -908,6 +951,7 @@ def main() -> None:
                            webhook_secret=webhook_secret, telegram_token=telegram_token,
                            telegram_chat_id=telegram_chat_id)
     elif args.mode == "live":
+        _self_heal_before_live(db, stat_api_key)
         tennis_counts = mode_live_tennis(db, bankroll_sek, telegram_token=telegram_token,
                                          telegram_chat_id=telegram_chat_id, live_tennis_api_key=live_tennis_api_key)
         log.info("live (tennis): %s", tennis_counts)
@@ -915,23 +959,20 @@ def main() -> None:
                                    telegram_token=telegram_token, telegram_chat_id=telegram_chat_id)
         log.info("live (NBA): %s", nba_counts)
         _record_health(db, nba_counts, tennis_counts, telegram_token, telegram_chat_id)
+        # Självläkning: kom ingen morgonsammanfattning (update-db kan ha kastats av GitHubs kö - en ny
+        # väntande körning i samma concurrency-grupp ersätter den gamla), skickar live-körningen den.
+        if telegram_token and telegram_chat_id and datetime.now(_SWE_ZONE).time() >= SUMMARY_FALLBACK_AFTER:
+            try:   # reserv - får aldrig fälla en annars lyckad live-körning
+                _send_daily_summary_once(db, telegram_token, telegram_chat_id)
+            except Exception:
+                log.exception("Reservsammanfattningen kunde inte skickas - försöker igen nästa körning.")
     elif args.mode == "build-site":
         mode_build_site(db, webhook_url=webhook_url, take_secret=os.environ.get("TAKE_SECRET") or None)
     elif args.mode == "daily-summary":
         if not telegram_token or not telegram_chat_id:
             log.warning("daily-summary: TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID saknas - hoppar över.")
         else:
-            from src.notifications.daily_summary import send_daily_summary
-            # Högst EN sammanfattning per dygn - update-db kan startas både av GitHubs schema och av
-            # Apps Scripts tickDaily samma morgon.
-            today_key = f"daily_summary_{datetime.now(ZoneInfo('Europe/Stockholm')).strftime('%Y%m%d')}"
-            if db.get_setting(today_key):
-                log.info("daily-summary: redan skickad idag - hoppar över.")
-            else:
-                ok = send_daily_summary(db, telegram_token, telegram_chat_id)
-                if ok:
-                    db.set_setting(today_key, datetime.now(timezone.utc).isoformat())
-                log.info("daily-summary: %s", "skickad" if ok else "kunde INTE skickas")
+            _send_daily_summary_once(db, telegram_token, telegram_chat_id)
     elif args.mode == "poll-telegram":
         if not telegram_token or not telegram_chat_id:
             log.warning("poll-telegram: TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID saknas - hoppar över.")
