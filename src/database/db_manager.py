@@ -78,6 +78,33 @@ CREATE TABLE IF NOT EXISTS nba_league_averages (
     updated_at TEXT NOT NULL
 );
 
+-- STAT-API:s game_team_stats per avslutad match och lag (ändras aldrig efter slutsignal) - sparas
+-- permanent så att varje match bara hämtas EN gång (ett API-anrop per match, ingen bulk-väg finns).
+CREATE TABLE IF NOT EXISTS nba_game_team_stats (
+    game_id INTEGER NOT NULL,
+    team_id INTEGER NOT NULL,
+    pace REAL,
+    ortg REAL,
+    drtg REAL,
+    possessions REAL,
+    PRIMARY KEY (game_id, team_id)
+);
+
+-- Regression mot ligasnittet (empirisk Bayes, se src/models/nba_regression.py), en rad per säsong.
+CREATE TABLE IF NOT EXISTS nba_regression (
+    season_id INTEGER PRIMARY KEY,
+    tau2_ortg REAL NOT NULL,      -- sann spridning mellan lagens ORtg (varians)
+    sigma2_ortg REAL NOT NULL,    -- brus per match inom ett lag (varians)
+    tau2_drtg REAL NOT NULL,
+    sigma2_drtg REAL NOT NULL,
+    n_teams INTEGER NOT NULL,
+    mean_games REAL NOT NULL,
+    updated_at TEXT NOT NULL,
+    margin_sd REAL,               -- modellens UPPMÄTTA felspridning (walk-forward), NULL om för få matcher
+    total_sd REAL,
+    n_evaluated INTEGER
+);
+
 -- Generisk key-value-lagring (FAS: "Ta spelet", Telegram-polling) - just nu bara
 -- telegram_last_update_id (Telegrams getUpdates kräver ett offset för att inte bearbeta samma
 -- knapptryck två gånger - se src/notifications/telegram_sender.py:poll_callback_queries).
@@ -180,6 +207,10 @@ class DatabaseManager:
             for col, sql_type in _TENNIS_PLAYERS_MIGRATIONS:
                 if col not in existing:
                     conn.execute(f"ALTER TABLE tennis_players ADD COLUMN {col} {sql_type}")
+            existing_reg = {row[1] for row in conn.execute("PRAGMA table_info(nba_regression)")}
+            for col, sql_type in (("margin_sd", "REAL"), ("total_sd", "REAL"), ("n_evaluated", "INTEGER")):
+                if col not in existing_reg:
+                    conn.execute(f"ALTER TABLE nba_regression ADD COLUMN {col} {sql_type}")
             existing_am = {row[1] for row in conn.execute("PRAGMA table_info(analyzed_matches)")}
             for col, sql_type in _ANALYZED_MATCHES_MIGRATIONS:
                 if col not in existing_am:
@@ -257,6 +288,35 @@ class DatabaseManager:
                 "SELECT avg_pace, avg_ortg FROM nba_league_averages WHERE season_id = ?", (season_id,)
             ).fetchone()
         return {"avg_pace": row["avg_pace"], "avg_ortg": row["avg_ortg"]} if row else None
+
+    def get_nba_game_team_stats(self, game_id: int) -> Optional[dict[int, tuple]]:
+        """{team_id: (pace, ortg, drtg, possessions)} för en sparad match, None om den inte finns."""
+        with self.connect() as conn:
+            rows = conn.execute("SELECT team_id, pace, ortg, drtg, possessions FROM nba_game_team_stats "
+                                "WHERE game_id = ?", (game_id,)).fetchall()
+        return {r["team_id"]: (r["pace"], r["ortg"], r["drtg"], r["possessions"]) for r in rows} or None
+
+    def save_nba_game_team_stats(self, game_id: int, rows: Mapping[int, tuple]) -> None:
+        with self.connect() as conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO nba_game_team_stats (game_id, team_id, pace, ortg, drtg, possessions) "
+                "VALUES (?, ?, ?, ?, ?, ?)", [(game_id, tid, *vals) for tid, vals in rows.items()])
+
+    def upsert_nba_regression(self, season_id: int, tau2_ortg: float, sigma2_ortg: float, tau2_drtg: float,
+                              sigma2_drtg: float, n_teams: int, mean_games: float, margin_sd: Optional[float] = None,
+                              total_sd: Optional[float] = None, n_evaluated: Optional[int] = None) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO nba_regression (season_id, tau2_ortg, sigma2_ortg, tau2_drtg, sigma2_drtg, "
+                "n_teams, mean_games, updated_at, margin_sd, total_sd, n_evaluated) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (season_id, tau2_ortg, sigma2_ortg, tau2_drtg, sigma2_drtg, n_teams, mean_games, utc_now_iso(),
+                 margin_sd, total_sd, n_evaluated))
+
+    def get_nba_regression(self, season_id: int) -> Optional[dict[str, float]]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM nba_regression WHERE season_id = ?", (season_id,)).fetchone()
+        return dict(row) if row else None
 
     # ------------------------------------------------------------- odds cache
     def get_cached_odds(self, cache_key: str, ttl_minutes: int = 60) -> Optional[Any]:

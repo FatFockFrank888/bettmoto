@@ -263,7 +263,82 @@ def build_team_inputs(
         "pace_last10": last10["pace"], "pace_season": season["pace"],
         "ortg": season["offensive_rating"], "drtg": season["defensive_rating"],
         "is_back_to_back": is_back_to_back,
+        "n_games": len(recent),   # urvalets storlek - styr regressionen mot ligasnittet
     }
+
+
+class PersistentStatsCache(dict):
+    """Samma gränssnitt som det vanliga stats_cache-dictet ({game_id: {team_id: stats}}) men backat
+    av databasen (nba_game_team_stats): en avslutad match hämtas från STAT-API EN gång, någonsin.
+    Bara kompletta svar (båda lagen) sparas - ett trasigt/tomt svar hämtas om nästa gång."""
+
+    def __init__(self, db: DatabaseManager) -> None:
+        super().__init__()
+        self.db = db
+
+    def __contains__(self, game_id: object) -> bool:
+        if dict.__contains__(self, game_id):
+            return True
+        stored = self.db.get_nba_game_team_stats(int(game_id))   # type: ignore[arg-type]
+        if stored is None:
+            return False
+        dict.__setitem__(self, game_id, {tid: TeamGameAdvancedStats(game_id=int(game_id), team_id=tid, pace=v[0],  # type: ignore[arg-type]
+                                                                   offensive_rating=v[1], defensive_rating=v[2],
+                                                                   possessions=v[3]) for tid, v in stored.items()})
+        return True
+
+    def __setitem__(self, game_id: int, row_map: dict[int, TeamGameAdvancedStats]) -> None:
+        dict.__setitem__(self, game_id, row_map)
+        if len(row_map) == 2:
+            self.db.save_nba_game_team_stats(game_id, {tid: (r.pace, r.offensive_rating, r.defensive_rating,
+                                                             r.possessions) for tid, r in row_map.items()})
+
+
+def fetch_season_games(season_id: int, api_key: str, fetch: FetchJsonAuth = http_get_json_bearer) -> list[GameRef]:
+    """HELA ligans matcher för säsongen i ETT anrop (games utan lagfilter - fri endpoint, verifierat)."""
+    return _parse_games(fetch(_url("games", season_id=season_id), api_key))
+
+
+def update_nba_regression(
+    db: DatabaseManager, api_key: str, season_id: Optional[int] = None, now: Optional[datetime] = None,
+    fetch: FetchJsonAuth = http_get_json_bearer, season_sample_n: int = DEFAULT_SEASON_SAMPLE_N,
+) -> bool:
+    """Skattar regressionen mot ligasnittet (src/models/nba_regression.py) ur ALLA 30 lags senaste
+    `season_sample_n` matcher - exakt samma urval som modellen använder i live - och sparar den.
+    Första körningen hämtar alla säsongens matcher (ett anrop per match), därefter bara nya."""
+    from src.models.nba_regression import estimate_params
+    season = season_id if season_id is not None else current_nba_season_id(now)
+    games = sorted((g for g in fetch_season_games(season, api_key, fetch=fetch) if g.status == "Final"),
+                   key=lambda g: g.day, reverse=True)
+    cache = PersistentStatsCache(db)
+    o_samples, d_samples = [], []
+    for team_id in TEAM_IDS.values():
+        mine = [g for g in games if team_id in (g.home_team_id, g.away_team_id)]
+        rows = fetch_team_recent_advanced_stats(team_id, season, api_key, n=season_sample_n, fetch=fetch,
+                                                games=mine, stats_cache=cache)
+        o_samples.append([r.offensive_rating for r in rows if r.offensive_rating is not None])
+        d_samples.append([r.defensive_rating for r in rows if r.defensive_rating is not None])
+    po, pd_ = estimate_params(o_samples), estimate_params(d_samples)
+    if po is None or pd_ is None:
+        log.warning("STAT-API: för lite data för regression mot ligasnittet (säsong %d) - inget sparat.", season)
+        return False
+    n_teams = sum(1 for s in o_samples if s)
+    mean_games = sum(len(s) for s in o_samples) / max(1, n_teams)
+    # Modellens faktiska felspridning, mätt walk-forward på samma säsongs avslutade matcher (alla
+    # redan sparade i nba_game_team_stats av loopen ovan - inga extra anrop).
+    from src.backtest.nba_walkforward import measured_sds, walk_forward
+    sds = measured_sds(walk_forward(games, db.get_nba_game_team_stats, TEAM_IDS["DEN"]))
+    db.upsert_nba_regression(season, po.tau2, po.sigma2, pd_.tau2, pd_.sigma2, n_teams, mean_games,
+                             margin_sd=sds[0] if sds else None, total_sd=sds[1] if sds else None,
+                             n_evaluated=sds[2] if sds else None)
+    if sds:
+        log.info("NBA uppmätt felspridning (walk-forward, %d matcher): marginal %.2f, total %.2f",
+                 sds[2], sds[0], sds[1])
+    log.info("NBA-regression säsong %d: ORtg tau=%.2f sigma=%.2f, DRtg tau=%.2f sigma=%.2f, %.1f matcher/lag "
+             "(krympfaktor vid snittet: ORtg %.2f, DRtg %.2f)", season, po.tau2 ** .5, po.sigma2 ** .5,
+             pd_.tau2 ** .5, pd_.sigma2 ** .5, mean_games, po.shrink_factor(round(mean_games)),
+             pd_.shrink_factor(round(mean_games)))
+    return True
 
 
 def sample_recent_league_games(

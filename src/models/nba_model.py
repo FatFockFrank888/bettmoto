@@ -180,6 +180,8 @@ def predict_nba_game(
     league_avg_ortg: float,
     extra_margin_var: float = 0.0,
     extra_total_var: float = 0.0,
+    base_margin_sd: float = MARGIN_SD,
+    base_total_sd: float = TOTAL_SD,
 ) -> NbaModelResult:
     """exp_pace = pace_h * pace_a / league_avg_pace; exp_ortg_h = ortg_h + (drtg_a - league_avg_ortg);
     exp_points = exp_ortg * exp_pace / 100. Marginal justeras för frånvaro, hemmaplan, B2B och
@@ -223,8 +225,10 @@ def predict_nba_game(
 
     if extra_margin_var < 0 or extra_total_var < 0:
         raise ValueError("extra_margin_var/extra_total_var får inte vara negativa.")
-    margin_sd = math.sqrt(MARGIN_SD ** 2 + extra_margin_var)
-    total_sd = math.sqrt(TOTAL_SD ** 2 + extra_total_var)
+    # base_*_sd: modellens UPPMÄTTA felspridning (src/backtest/nba_walkforward.py) när den finns -
+    # de hårdkodade 11.5/13.5 visade sig för små (för säker modell) i backtest 2026-11-30.
+    margin_sd = math.sqrt(base_margin_sd ** 2 + extra_margin_var)
+    total_sd = math.sqrt(base_total_sd ** 2 + extra_total_var)
     return NbaModelResult(
         margin=margin,
         exp_total_points=exp_total,

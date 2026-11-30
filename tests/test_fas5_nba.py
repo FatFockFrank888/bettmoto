@@ -28,6 +28,12 @@ def _offline_nba_injuries(monkeypatch):
         short_comment="", long_comment="", return_date=None, date=None)])
     monkeypatch.setattr(app.ef, "fetch_nba_player_season_games", lambda pid: [])
     monkeypatch.setattr(app.ef, "fetch_bbref_injuries", lambda: [])
+    # Regression mot ligasnittet krävs i live (annars hoppas NBA över) - testdatabaserna har ingen.
+    import src.database.db_manager as dbm
+    orig = dbm.DatabaseManager.get_nba_regression
+    monkeypatch.setattr(dbm.DatabaseManager, "get_nba_regression", lambda self, season: orig(self, season) or {
+        "tau2_ortg": 10.0, "sigma2_ortg": 120.0, "tau2_drtg": 7.0, "sigma2_drtg": 122.0,
+        "margin_sd": None, "total_sd": None})
 
 
 def _ml(side, p, price, market="h2h", line=None, main=True):
@@ -351,7 +357,7 @@ def test_mode_live_nba_full_pipeline(tmp_path, monkeypatch):
     def fake_build_team_inputs(abbr, season_id, key, is_back_to_back, **kw):
         ortg, drtg = (118.0, 108.0) if abbr == "BOS" else (112.0, 110.0)
         return {"pace_last10": 99.0, "pace_season": 99.0, "ortg": ortg, "drtg": drtg,
-               "is_back_to_back": is_back_to_back}
+               "is_back_to_back": is_back_to_back, "n_games": 25}
 
     monkeypatch.setattr(app.stat_nba, "build_team_inputs", fake_build_team_inputs)
     calls = []
@@ -405,7 +411,7 @@ def test_mode_live_nba_forwards_telegram_credentials(tmp_path, monkeypatch):
         stat_nba.GameRef(game_id=team_id * 1000, day=20261125, home_team_id=team_id, away_team_id=1, status="Final")
     ])
     monkeypatch.setattr(app.stat_nba, "build_team_inputs", lambda abbr, season_id, key, is_back_to_back, **kw: {
-        "pace_last10": 99.0, "pace_season": 99.0, "ortg": 115.0, "drtg": 108.0, "is_back_to_back": is_back_to_back,
+        "pace_last10": 99.0, "pace_season": 99.0, "ortg": 115.0, "drtg": 108.0, "is_back_to_back": is_back_to_back, "n_games": 25,
     })
     # Tvingar PASS oavsett vad den riktiga edge-uträkningen råkar ge för denna syntetiska data -
     # testet gäller bara att telegram-uppgifterna FÖRS VIDARE till suggest_bet, inte Kelly-matematiken.
@@ -452,8 +458,9 @@ def test_mode_update_db_calls_nba_league_averages_when_key_present(tmp_path, mon
     monkeypatch.setattr(app, "random_delay", lambda *a, **k: None)
     calls = []
     monkeypatch.setattr(app.stat_nba, "update_nba_league_averages", lambda db, key: calls.append(key) or True)
+    monkeypatch.setattr(app.stat_nba, "update_nba_regression", lambda db, key: calls.append(("reg", key)) or True)
     app.mode_update_db(db, stat_api_key="FAKEKEY")
-    assert calls == ["FAKEKEY"]
+    assert calls == ["FAKEKEY", ("reg", "FAKEKEY")]   # ligasnitt OCH regression mot ligasnittet
 
 
 def test_mode_update_db_warns_without_stat_api_key(tmp_path, monkeypatch, caplog):

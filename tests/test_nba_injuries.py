@@ -199,6 +199,7 @@ def test_mode_live_nba_skips_all_when_injury_list_unavailable(tmp_path, monkeypa
     now = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
     db = DatabaseManager(tmp_path / "x.db")
     db.upsert_nba_league_averages(stat_nba.current_nba_season_id(now), 98.0, 113.0)
+    db.upsert_nba_regression(stat_nba.current_nba_season_id(now), 10.0, 120.0, 7.0, 122.0, 30, 24.0)
     m = UpcomingMatch(event_id="e1", sport="nba", start_time=now + timedelta(hours=5), name="A at B",
                       competitors=[{"id": "1", "name": "Boston Celtics", "home_away": "home"},
                                    {"id": "2", "name": "Los Angeles Lakers", "home_away": "away"}])

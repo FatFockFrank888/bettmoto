@@ -113,10 +113,14 @@ from src.data_fetchers import kambi_odds as kambi
 from src.data_fetchers.tennis_biometrics_loader import run_update as update_tennis_db
 from src.database.db_manager import DatabaseManager
 from src.grader import grade_pending_bets
-from src.models.nba_model import NbaTeamInputs, predict_nba_game, side_spread_probs, team_pace, total_probs
-from src.models.nba_injuries import (
-    InjuredPlayer, SampleGame, TeamInjuryAdjustment, estimate_team_adjustment, split_by_availability,
+from src.models.nba_model import (
+    MARGIN_SD, TOTAL_SD, NbaTeamInputs, predict_nba_game, side_spread_probs, team_pace, total_probs,
 )
+from src.models.nba_injuries import (
+    MIN_GAMES_EACH_SIDE, ROTATION_MINUTES, InjuredPlayer, SampleGame, TeamInjuryAdjustment,
+    estimate_team_adjustment, split_by_availability,
+)
+from src.models.nba_regression import RegressionParams
 from src.models.tennis_lines import build_tennis_line_model
 from src.models.tennis_model import TennisPlayerInputs, predict_tennis_match
 from src.sheets_sync.webhook_sender import confirm_and_publish, record_shadow, suggest_bet
@@ -174,6 +178,8 @@ def mode_update_db(db: DatabaseManager, stat_api_key: Optional[str] = None) -> N
         try:
             saved = stat_nba.update_nba_league_averages(db, stat_api_key)
             log.info("update-db: NBA-ligasnitt %s.", "sparat" if saved else "EJ sparat (inget stickprov hittades)")
+            saved = stat_nba.update_nba_regression(db, stat_api_key)
+            log.info("update-db: NBA-regression mot ligasnittet %s.", "sparad" if saved else "EJ sparad")
         except Exception:
             # Tennis-delen ovan är redan sparad - ett oväntat fel i NBA-delen (t.ex. ett trasigt
             # STAT-API-svar) ska inte kasta bort det eller stoppa resten av update-db.
@@ -531,6 +537,7 @@ def merge_injury_sources(espn_reports: list, bbref_reports: list) -> tuple[dict,
 def _nba_team_injury_adjustment(
     team_abbr: str, team_espn_id: Optional[str], team_id: int, games: list, season_id: int, stat_api_key: str,
     stats_cache: dict, injuries_by_team: dict, player_games_cache: dict, start_time: datetime,
+    prior_var: Optional[dict] = None,
 ) -> TeamInjuryAdjustment:
     """Skadejustering för ETT lag (se src/models/nba_injuries.py). Urvalet är EXAKT samma
     senaste-30-matcher som build_team_inputs räknade ORtg/DRtg på (ur samma stats_cache - inga
@@ -570,12 +577,19 @@ def _nba_team_injury_adjustment(
             played_days[p.espn_id] = {_nba_game_day(g.date) for g in mine}
             avg_minutes[p.espn_id] = sum(g.minutes for g in mine) / len(mine)
     adj = estimate_team_adjustment(sample, [p for p in absent if p.name not in fetch_failed],
-                                   played_days, avg_minutes)
+                                   played_days, avg_minutes, prior_var=prior_var)
     # Ingen gamelog = vi vet inte om han är en rotationsspelare -> kan inte kvantifieras (gissas aldrig).
     adj.unquantified.extend(f"{n} (ESPN-gamelog kunde inte hämtas)" for n in fetch_failed)
     for q in questionable:
         back = f", väntas tillbaka {q.return_date[:10]}" if q.return_date else ""
-        adj.questionable.append(f"{q.name} ({q.status}{back})")
+        label = f"{q.name} ({q.status}{back})"
+        adj.questionable.append(label)
+        if q.espn_id and team_espn_id:
+            if q.espn_id not in player_games_cache:
+                player_games_cache[q.espn_id] = ef.fetch_nba_player_season_games(q.espn_id)
+            qg = [g for g in (player_games_cache[q.espn_id] or []) if g.team_espn_id == str(team_espn_id)]
+            if len(qg) >= MIN_GAMES_EACH_SIDE and sum(g.minutes for g in qg) / len(qg) >= ROTATION_MINUTES:
+                adj.key_questionable.append(label)
     return adj
 
 
@@ -613,6 +627,24 @@ def mode_live_nba(
         log.warning("live (NBA): inget ligasnitt sparat för säsong %d (kör --mode update-db först) "
                    "- hoppar över.", season_id)
         return counts
+    regression = db.get_nba_regression(season_id)
+    if regression is None:
+        # Råa tidiga säsongssnitt är bevisat felkalibrerade (se src/models/nba_regression.py) - hellre
+        # ingen NBA-analys än en som vi vet överskattar skillnaden mellan lagen.
+        log.warning("live (NBA): ingen regression mot ligasnittet sparad för säsong %d (kör --mode "
+                    "update-db) - hoppar över.", season_id)
+        counts["skipped_no_regression"] = 1
+        return counts
+    base_margin_sd = regression.get("margin_sd") or MARGIN_SD
+    base_total_sd = regression.get("total_sd") or TOTAL_SD
+    if not regression.get("margin_sd"):
+        log.warning("live (NBA): ingen uppmätt felspridning ännu (för få matcher) - använder %.1f/%.1f.",
+                    MARGIN_SD, TOTAL_SD)
+    reg_o = RegressionParams(tau2=regression["tau2_ortg"], sigma2=regression["sigma2_ortg"])
+    reg_d = RegressionParams(tau2=regression["tau2_drtg"], sigma2=regression["sigma2_drtg"])
+    # Prior för en enskild spelares effekt = uppmätt sann spridning mellan hela lag (nba_injuries.py).
+    prior_var = {"ortg": reg_o.tau2, "drtg": reg_d.tau2, "net": reg_o.tau2 + reg_d.tau2,
+                 "sum": reg_o.tau2 + reg_d.tau2}
 
     try:
         upcoming = ef.fetch_upcoming_matches("nba", now, window_hours=36)
@@ -647,7 +679,7 @@ def mode_live_nba(
     # Delas mellan alla matcher/lag i denna körning: samma match (game_id) dyker annars upp i två
     # olika lags senaste-N-serier (t.ex. om de mötte varandra, eller om ett lag spelar flera
     # matcher i samma slate) och skulle annars hämtas från STAT-API på nytt varje gång.
-    stats_cache: dict = {}
+    stats_cache: dict = stat_nba.PersistentStatsCache(db)   # avslutade matcher hämtas en gång, någonsin
     id_to_abbr = {tid: abbr for abbr, tid in stat_nba.TEAM_IDS.items()}
 
     for match in upcoming:
@@ -679,7 +711,7 @@ def mode_live_nba(
                 continue
             adj = {side: _nba_team_injury_adjustment(abbr, comp.get("id"), tid, g, season_id, stat_api_key,
                                                      stats_cache, injuries_by_team, player_games_cache,
-                                                     match.start_time)
+                                                     match.start_time, prior_var=prior_var)
                    for side, abbr, comp, tid, g in (("a", home_abbr, home, home_team_id, home_games),
                                                     ("b", away_abbr, away, away_team_id, away_games))}
             for side, abbr in (("a", home_abbr), ("b", away_abbr)):
@@ -690,17 +722,23 @@ def mode_live_nba(
                          match.name, "; ".join(unquantified))
                 counts["skipped_unquantified_injury"] += 1
                 continue
-            home_team = NbaTeamInputs(pace_last10=home_raw["pace_last10"], pace_season=home_raw["pace_season"],
-                                      ortg=home_raw["ortg"] + adj["a"].d_ortg, drtg=home_raw["drtg"] + adj["a"].d_drtg,
-                                      is_back_to_back=home_raw["is_back_to_back"])
-            away_team = NbaTeamInputs(pace_last10=away_raw["pace_last10"], pace_season=away_raw["pace_season"],
-                                      ortg=away_raw["ortg"] + adj["b"].d_ortg, drtg=away_raw["drtg"] + adj["b"].d_drtg,
-                                      is_back_to_back=away_raw["is_back_to_back"])
+            lg = league_avg["avg_ortg"]   # ligans snitt-ORtg = snitt-DRtg (varje poäng är någons insläppta)
+
+            def _regressed(raw: dict, a: TeamInjuryAdjustment) -> NbaTeamInputs:
+                # 1) dra urvalets snitt mot ligasnittet (styrka ur ligans egen data), 2) skadejustering ovanpå
+                return NbaTeamInputs(
+                    pace_last10=raw["pace_last10"], pace_season=raw["pace_season"],
+                    ortg=reg_o.shrink(raw["ortg"], lg, raw["n_games"]) + a.d_ortg,
+                    drtg=reg_d.shrink(raw["drtg"], lg, raw["n_games"]) + a.d_drtg,
+                    is_back_to_back=raw["is_back_to_back"])
+
+            home_team, away_team = _regressed(home_raw, adj["a"]), _regressed(away_raw, adj["b"])
             pace_per100 = (team_pace(home_team) * team_pace(away_team)) / league_avg["avg_pace"] / 100.0
             result = predict_nba_game(home_team, away_team, [], [], match.venue_city or "",
                                       league_avg["avg_pace"], league_avg["avg_ortg"],
                                       extra_margin_var=(adj["a"].var_net + adj["b"].var_net) * pace_per100 ** 2,
-                                      extra_total_var=(adj["a"].var_sum + adj["b"].var_sum) * pace_per100 ** 2)
+                                      extra_total_var=(adj["a"].var_sum + adj["b"].var_sum) * pace_per100 ** 2,
+                                      base_margin_sd=base_margin_sd, base_total_sd=base_total_sd)
             injury_margin = (adj["a"].d_net - adj["b"].d_net) * pace_per100
 
             lines = kambi.find_lines(kambi_matches, home["name"], away["name"], "nba", near_time=match.start_time)
@@ -733,8 +771,17 @@ def mode_live_nba(
             decisions = evaluate_lines(lines, _nba_prob_fn(result), ctx)
             counts["analyzed"] += 1
             counts["lines_evaluated"] += len(decisions)
-            _record_selection(select_bets(decisions), db, telegram_token, telegram_chat_id, counts,
-                              f"NBA {match.event_id}")
+            selection = select_bets(decisions)
+            key_q = adj["a"].key_questionable + adj["b"].key_questionable
+            if key_q and selection.picks:
+                # Osäker rotationsspelare: marknaden vet sannolikt mer än vi -> inget riktigt spel,
+                # PASS-kandidaterna spåras istället som skuggspel (aldrig live).
+                selection.notes.append(f"Osäkra rotationsspelare ({'; '.join(key_q)}) - inget riktigt spel, "
+                                       "bara skuggspel.")
+                counts["blocked_questionable"] = counts.get("blocked_questionable", 0) + 1
+                selection.shadows = [d.model_copy(update={"stealth_status": "REJECT_LOW_EDGE"}) for d in selection.picks]
+                selection.picks = []
+            _record_selection(selection, db, telegram_token, telegram_chat_id, counts, f"NBA {match.event_id}")
         except Exception:
             log.exception("live (NBA): oväntat fel vid analys av match %s (%s) - hoppar över.",
                          match.event_id, match.name)

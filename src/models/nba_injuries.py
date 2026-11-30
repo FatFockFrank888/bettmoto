@@ -73,6 +73,9 @@ class TeamInjuryAdjustment:
     already_absent: list[str] = field(default_factory=list) # nästan hela urvalet utan honom redan
     unquantified: list[str] = field(default_factory=list)   # rotationsspelare utan data -> hoppa över matchen
     questionable: list[str] = field(default_factory=list)   # osäkert om han spelar -> riskflagga
+    # osäkra ROTATIONSspelare (>= ROTATION_MINUTES): marknaden vet sannolikt mer än vi om han spelar
+    # -> inget riktigt spel i matchen (bara skuggspel), se main.mode_live_nba
+    key_questionable: list[str] = field(default_factory=list)
 
     @property
     def d_net(self) -> float:
@@ -113,9 +116,12 @@ def _ols(X: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 def estimate_team_adjustment(
     sample: list[SampleGame], absent: list[InjuredPlayer],
     played_days: dict[str, set[int]], avg_minutes: dict[str, float],
+    prior_var: Optional[dict[str, float]] = None,
 ) -> TeamInjuryAdjustment:
     """Se moduldocstring. `played_days[espn_id]` = urvalsdagar (ET) spelaren spelade för laget;
-    `avg_minutes[espn_id]` = hans snittminuter i de matcher han spelat i säsong."""
+    `avg_minutes[espn_id]` = hans snittminuter i de matcher han spelat i säsong. `prior_var`
+    ({"ortg","drtg","net","sum"} -> varians): krymper varje spelares skattade effekt mot 0 efter hur
+    osäker den är (None = ingen krympning). Variansen för en krympt summa approximeras diagonalt."""
     adj = TeamInjuryAdjustment()
     n = len(sample)
     days = [g.day for g in sample]
@@ -151,7 +157,18 @@ def estimate_team_adjustment(
     for key, y in (("ortg", o), ("drtg", d), ("net", o - d), ("sum", o + d)):
         beta, cov = _ols(X, y)
         b, cb = beta[1:], cov[1:, 1:]
-        deltas[key] = (float(-(b @ f)), float(f @ cb @ f))
+        tau2 = (prior_var or {}).get(key)
+        if tau2 is not None:
+            # Krympning mot 0 (normal-normal): k = tau2 / (tau2 + se^2). Live-torrkörning 2026-11-30
+            # visade varför: en rå med/utan-skillnad på -14.4 netto ur 9 matcher utan spelaren gav en
+            # orimlig justering. Prior-variansen = den UPPMÄTTA sanna spridningen mellan HELA lag
+            # (nba_regression) - en enskild spelare antas inte på förhand vara större än så.
+            se2 = np.clip(np.diag(cb), 1e-12, None)
+            k = tau2 / (tau2 + se2)
+            b = k * b
+            deltas[key] = (float(-(b @ f)), float(np.sum(f ** 2 * k * se2)))
+        else:
+            deltas[key] = (float(-(b @ f)), float(f @ cb @ f))
         if key == "net":
             for (p, x), bi in zip(regressors, b):
                 adj.quantified.append(f"{p.name}: laget {bi:+.1f} netto/100 med honom "

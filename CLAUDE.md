@@ -195,6 +195,24 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   (`scripts/rotate_secrets.py`, ordning i SETUP.md). Sheets har nya kolumner P Linje, Q Bolag,
   R Spelbar till.
 
+## 10. NBA-MODELLEN: SKADOR + REGRESSION MOT LIGASNITTET + UPPMÄTT SPRIDNING (2026-11-30)
+- **Skador** (`src/models/nba_injuries.py`): lagets ORtg/DRtg med/utan frånvarande spelare i samma
+  30-matchersurval (gemensam OLS), justering bara för andelen av urvalet han spelade; varje
+  spelares effekt krymps mot 0 med prior = uppmätt sann spridning mellan hela lag. Källor: ESPN
+  (primär, id + återkomstdatum) + Basketball-Reference (andra källa, verifierad live; riskflaggor,
+  ersätter ESPN om den faller). Rotationsspelare (>= 20 min) borta utan mätbar data -> matchen
+  hoppas över; osäker rotationsspelare -> inget riktigt spel, bara skuggspel.
+- **Regression mot ligasnittet** (`src/models/nba_regression.py`): empirisk Bayes ur alla 30 lag,
+  skattas dagligen i `--mode update-db` (krympfaktor ~0.68 ORtg / 0.58 DRtg vid 24 matcher).
+  Utan sparad regression hoppas NBA över i live (råa tidiga snitt är bevisat felkalibrerade).
+- **Uppmätt felspridning** (`src/backtest/nba_walkforward.py`, rapport `scripts/nba_backtest.py`):
+  walk-forward på säsongens matcher gav marginal-SD 14.5 och total-SD 19.2 (inte 11.5/13.5) -
+  sparas dagligen och används i live. Backtest 232 matcher: log-loss 0.662 -> 0.633, Brier
+  0.230 -> 0.222 med regression.
+- STAT-API:s `game_team_stats` sparas permanent (`nba_game_team_stats`) - varje match hämtas en gång.
+  STAT-API:s skade-/spelartabeller kräver betalnivå; NBA.com och Statshub blockerar (403).
+  Nyhetsflödets X-konto är `@UnderdogNBA`.
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.
