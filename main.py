@@ -843,7 +843,11 @@ def mode_live_nba(
                         if player_games_cache[key]:
                             rosters[abbr] = player_games_cache[key]
                 if len(rosters) == 2:   # båda trupperna krävs - annars kan en spelare inte placeras säkert
-                    match_injuries, news_flags = apply_news(injuries_by_team, news_injuries, rosters, match.start_time)
+                    try:
+                        match_injuries, news_flags = apply_news(injuries_by_team, news_injuries, rosters, match.start_time)
+                    except Exception:   # ett fel i nyhetslagret får aldrig fälla matchen - ESPN/BBRef gäller då
+                        log.exception("live (NBA): Underdog-beskeden kunde inte tillämpas för %s - utan dem.", match.name)
+                        match_injuries, news_flags = injuries_by_team, {}
                     n_news = sum(len(v) for v in news_flags.values())
                     if n_news:
                         counts["news_injuries"] = counts.get("news_injuries", 0) + n_news
