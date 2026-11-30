@@ -73,4 +73,9 @@ jobs:
           git config user.email "bettmoto-bot@users.noreply.github.com"
           git add data/last_run.txt
           git diff --cached --quiet || git commit -m "chore: daily heartbeat [skip ci]"
-          git push
+          # Någon annan kan ha pushat under körningen (sett live 2026-11-30) - ta in den och försök igen.
+          for i in 1 2 3; do
+            git pull --rebase --quiet origin main && git push && exit 0
+            sleep $((i * 5))
+          done
+          exit 1
