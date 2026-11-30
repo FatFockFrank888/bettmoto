@@ -260,3 +260,17 @@ def test_teammate_absence_quantified_is_normal_bet_unquantified_stays_shadow():
         raise RuntimeError("x")
     _ds, _s, reasons, counts = pp.evaluate_game(_game([_line()], out), project, _history, 100000, NOW, adjust=boom)
     assert reasons == {"g1:10": "teammate_out"} and counts["evaluated"] == 1    # fel fäller aldrig analysen
+
+
+def test_untaken_props_suggestion_is_graded_hypothetically(tmp_path):
+    db = DatabaseManager(tmp_path / "u.db")
+    ds, *_ = pp.evaluate_game(_game([_line()]), lambda h, c: FakeProj(0.56), _history, 100000, NOW)
+    over = next(d for d in ds if d.pick == "Over")
+    assert suggest_bet(over, db) == "SUGGESTED"
+    later = START + timedelta(hours=3)
+    assert db.expire_stale_suggestions(later) == 1
+    counts = grade_props(db, now=later, fetch=lambda url: _box(["34", "24", "5", "6", "3-7"]))
+    row = db.get_match("g1:10", "prop_pts", over.selection)
+    assert counts["graded_untaken"] == 1 and counts["graded"] == 0
+    assert (row["status"], row["hypo_status"], row["profit_sek"]) == ("EXPIRED", "WON", None)
+    assert row["hypo_profit_sek"] == round(row["stake_sek"] * 0.9, 2)

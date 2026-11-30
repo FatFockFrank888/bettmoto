@@ -373,6 +373,19 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   hjälpkolumnerna ger därför 0 (inte tomt) när inget är avgjort. Kopiera aldrig diagram mellan ark
   (källområdena töms) - skapa om dem. Code.gs routar sport 'props' till NBA-arkets flik "Props".
 
+## 21. TVÅ BOKFÖRINGAR: DINA SPEL OCH MODELLENS (2026-12-01)
+- Användaren: tagna spel = personlig bokföring; ALLA rekommenderade spel (tagna eller inte) = hur
+  modellen presterar. Ej tagna (EXPIRED) och indragna (WITHDRAWN) förslag rättas därför också,
+  hypotetiskt (`hypo_status`/`hypo_profit_sek`, förslagets insats och odds) - aldrig som riktiga
+  pengar (`src/suggestion_ledger.py`; grader.py + props/grader.py).
+- Sheets: "Bets"/"Översikt" (+ "Props"/"Props-översikt") = personligt. "Rekommenderade" +
+  "Modell-översikt" (+ "PropsRekommenderade"/"Props-modell") = modellen, samma kolumner A-R som
+  Bets + S Tagen?/T Skäl/U Matchstart, och en tabell Tagna/Ej tagna/Indragna. Synk via
+  Apps Script-action SUGGESTION_UPSERT (`src/sheets_sync/suggestion_sync.py`) vid varje rättning;
+  läget sparas i `sheet_sync` -> bara ändrade rader skickas, misslyckade tas nästa körning.
+- Sajt: "Bokföring" = dina spel; ny flik "Modellen" = alla rekommendationer + uppdelning +
+  modell mot marknad.
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.

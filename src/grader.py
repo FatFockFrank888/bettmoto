@@ -253,13 +253,18 @@ def grade_pending_bets(
     # Player props rättas av src/props/grader.py (box score per spelare) - inte här.
     pending = [r for r in db.get_matches_by_status("PENDING") + db.get_matches_by_status("SHADOW")
                if r.get("sport") != "props"]
+    # Ej tagna/indragna förslag rättas också (hypotetiskt utfall, src/suggestion_ledger.py) - de är botens
+    # rekommendationer även om användaren inte tog dem.
+    untaken = [r for r in db.get_untaken_to_grade() if r.get("sport") != "props"
+               and (st := parse_utc(r.get("start_time"))) is not None
+               and now - timedelta(days=GRADE_LOOKBACK_DAYS) <= st <= now]
 
     # Modell mot marknad: huvudlinjer vars match har startat rättas med samma logik (db.line_snapshots).
     snapshots = [r for r in db.get_line_snapshots(status="OPEN")
                  if r.get("sport") != "props" and (st := parse_utc(r.get("start_time"))) is not None
                  and now - timedelta(days=GRADE_LOOKBACK_DAYS) <= st <= now]
     ids_by_espn_sport: dict[str, set[str]] = {}
-    for bet in pending + snapshots:
+    for bet in pending + snapshots + untaken:
         if bet["sport"] == "nba":
             ids_by_espn_sport.setdefault("nba", set()).add(bet["match_id"])
         else:
@@ -312,6 +317,13 @@ def grade_pending_bets(
                     bet["match_id"], bet["market"], bet["selection"], outcome.status,
                 )
                 counts["grade_webhook_failed"] = counts.get("grade_webhook_failed", 0) + 1
+    counts["graded_untaken"] = 0
+    for r in untaken:
+        comp = comps.get(r["match_id"])
+        res = grade_bet(comp, r) if comp is not None else None
+        if res is not None and db.set_hypothetical_result(r["match_id"], r["market"], r["selection"],
+                                                          res.status, res.profit_sek):
+            counts["graded_untaken"] += 1
     counts["graded_snapshots"] = 0
     for snap in snapshots:
         comp = comps.get(snap["match_id"])

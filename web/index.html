@@ -245,6 +245,7 @@ table.box tr.tot td { font-weight: 700; color: var(--text-dim); }
     <button data-view="analys">Analys<span class="count" id="c-analys"></span></button>
     <button data-view="bokforing">Bokföring</button>
     <button data-view="skugga">Skuggspel<span class="count" id="c-skugga"></span></button>
+    <button data-view="modell">Modellen</button>
   </nav>
 </header>
 <main>
@@ -260,6 +261,7 @@ table.box tr.tot td { font-weight: 700; color: var(--text-dim); }
   <section class="view" id="v-analys"><div class="stack" id="analys"></div></section>
   <section class="view" id="v-bokforing"><div id="bokforing"></div></section>
   <section class="view" id="v-skugga"><div id="skugga"></div></section>
+  <section class="view" id="v-modell"><div id="modell"></div></section>
 </main>
 <div class="sheet" id="sheet"><div class="sheet-box">
   <div class="sheet-top"><b id="sheet-title">Match</b><button class="xbtn" id="sheet-x" aria-label="Stäng">×</button></div>
@@ -277,7 +279,8 @@ const gameOf = b => String(b.match_id || "").split(":")[0];
 const BOOK = {paf: "Paf", svenskaspel: "Svenska Spel", atg: "ATG"};
 const STATUS = {SUGGESTED: "FÖRSLAG", PENDING: "ÖPPET", WON: "VUNNET", LOST: "FÖRLORAT", VOID: "VOID", SHADOW: "SKUGGA"};
 // Direktlänkar (t.ex. från Telegram): ?sport=tennis#analys öppnar rätt sport och flik direkt.
-const VIEWS = ["spel", "analys", "bokforing", "skugga"];
+const VIEWS = ["spel", "analys", "bokforing", "skugga", "modell"];
+const CAT = {taken: "Tagen", untaken: "Ej tagen", withdrawn: "Indragen", open: "Öppen"};
 let sport = ["tennis", "props"].includes(new URLSearchParams(location.search).get("sport"))
   ? new URLSearchParams(location.search).get("sport") : "nba";
 let view = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "spel";
@@ -751,7 +754,7 @@ function curveSvg(curve) {
   </svg>`;
 }
 
-function ledgerHtml(L, rows, shadow) {
+function ledgerHtml(L, rows, shadow, model = false) {
   const t = L.total;
   const kpi = (label, v, s, cls = "") => `<div class="card kpi"><label>${label}</label><div class="v ${cls}">${v}</div><div class="s">${s || ""}</div></div>`;
   const byMarket = Object.entries(L.by_market).map(([m, s]) => `<tr><td>${MARKET[m]}</td><td class="r">${s.n}</td>
@@ -766,8 +769,8 @@ function ledgerHtml(L, rows, shadow) {
   const pending = rows.filter(r => r.status === (shadow ? "SHADOW" : "PENDING"));
   const list = r => `<tr><td>${esc(when(r.start_time).split(" ").slice(0, 3).join(" "))}</td><td>${esc(r.match)}</td><td>${MARKET[r.market]}</td>
     <td>${esc(r.selection)}</td><td class="r">${r.odds.toFixed(2)}</td><td class="r">${r.edge_pct.toFixed(1)} %</td><td class="r">${Math.round(r.stake_sek)} kr</td>
-    <td><span class="badge b-${r.status}">${STATUS[r.status] || r.status}</span></td>${shadow ? `<td>${esc(REASON[r.shadow_reason || "unknown"])}</td>` : ""}<td class="r ${sign(r.profit_sek)}">${r.profit_sek == null ? "–" : kr(r.profit_sek)}</td></tr>`;
-  const ncols = shadow ? 10 : 9;
+    <td><span class="badge b-${r.status}">${STATUS[r.status] || r.status}</span></td>${shadow ? `<td>${esc(REASON[r.shadow_reason || "unknown"])}</td>` : ""}${model ? `<td>${esc(CAT[r.category] || "")}</td>` : ""}<td class="r ${sign(r.profit_sek)}">${r.profit_sek == null ? "–" : kr(r.profit_sek)}</td></tr>`;
+  const ncols = shadow || model ? 10 : 9;
   const byReason = !shadow ? "" : `<div class="card mt"><h2 class="sec">Per skäl</h2><div class="tablewrap"><table>
       <tr><th>Skäl</th><th class="r">Öppna</th><th class="r">Avgjorda</th><th class="r">V–F–Void</th><th class="r">Träff</th><th class="r">Väntad</th><th class="r">Resultat</th><th class="r">ROI</th></tr>
       ${Object.keys(REASON).map(k => { const s = (data.shadow_by_reason || {})[k] || {n: 0}; const open = rows.filter(r => r.status === "SHADOW" && (r.shadow_reason || "unknown") === k).length;
@@ -779,11 +782,11 @@ function ledgerHtml(L, rows, shadow) {
     går de minus skyddar den. Samma sak för matchspärren och de avstängda NBA-totalerna.</div></div>`;
   return `
     <div class="kpis">
-      ${kpi("Resultat", kr(t.profit_sek), `${t.n} avgjorda${shadow ? " skuggspel (nominellt 100 kr/st)" : " spel"}`, sign(t.profit_sek))}
+      ${kpi("Resultat", kr(t.profit_sek), `${t.n} avgjorda${shadow ? " skuggspel (nominellt 100 kr/st)" : model ? " förslag (förslagets insats)" : " spel"}`, sign(t.profit_sek))}
       ${kpi("ROI", pct(t.roi_pct), `på ${Math.round(t.staked_sek).toLocaleString("sv-SE")} kr satsat`, sign(t.roi_pct))}
       ${kpi("Träff", pct(t.hit_rate_pct), `modellen väntade ${pct(t.expected_hit_pct)}`)}
       ${kpi("Snittodds", t.avg_odds ? t.avg_odds.toFixed(2) : "–", `snitt-edge ${pct(t.avg_edge_pct)}`)}
-      ${kpi(shadow ? "Oavgjorda skuggor" : "Öppna spel", pending.length, shadow ? "graderas automatiskt" : "väntar på resultat")}
+      ${kpi(shadow ? "Oavgjorda skuggor" : model ? "Ej avgjorda" : "Öppna spel", pending.length, shadow ? "graderas automatiskt" : "väntar på resultat")}
     </div>
     <div class="grid2">
       <div class="card curve"><h2 class="sec">Resultatkurva</h2>${curveSvg(L.curve)}</div>
@@ -795,12 +798,28 @@ function ledgerHtml(L, rows, shadow) {
       <tr><th>Marknad</th><th class="r">Spel</th><th class="r">V–F–Void</th><th class="r">Träff</th><th class="r">Väntad</th><th class="r">Snittodds</th><th class="r">Satsat</th><th class="r">Resultat</th><th class="r">ROI</th></tr>
       ${byMarket}</table></div></div>
     ${byReason}
-    <div class="card mt"><h2 class="sec">${shadow ? "Skuggspel" : "Alla spel"} <span class="n">${settled.length + pending.length}</span></h2><div class="tablewrap"><table>
-      <tr><th>Datum</th><th>Match</th><th>Marknad</th><th>Spel</th><th class="r">Odds</th><th class="r">Edge</th><th class="r">Insats</th><th>Status</th>${shadow ? "<th>Skäl</th>" : ""}<th class="r">Resultat</th></tr>
+    <div class="card mt"><h2 class="sec">${shadow ? "Skuggspel" : model ? "Alla rekommenderade spel" : "Mina spel"} <span class="n">${settled.length + pending.length}</span></h2><div class="tablewrap"><table>
+      <tr><th>Datum</th><th>Match</th><th>Marknad</th><th>Spel</th><th class="r">Odds</th><th class="r">Edge</th><th class="r">Insats</th><th>${model ? "Utfall" : "Status"}</th>${shadow ? "<th>Skäl</th>" : ""}${model ? "<th>Tagen?</th>" : ""}<th class="r">Resultat</th></tr>
       ${pending.map(list).join("")}${settled.map(list).join("") || ""}
       ${!settled.length && !pending.length ? `<tr><td colspan="${ncols}" class="sub" style="text-align:center;padding:24px">Inget här ännu.</td></tr>` : ""}
     </table></div></div>
     ${shadow ? '<div class="note">Skuggspel = spel som inte skickas live men spåras och rättas, nominellt 100 kr/st. Skälet visar varför: låg edge (under 3,2 %-golvet), osäker spelare, avstängda NBA-totaler eller matchspärr.</div>' : ""}`;
+}
+
+function splitHtml(S) {
+  if (!S) return "";
+  const row = (label, s, help) => `<tr><td>${label}<div class="sub">${help}</div></td><td class="r">${s.n || 0}</td>
+    <td class="r">${s.n ? `${s.won}–${s.lost}${s.void ? "–" + s.void : ""}` : "–"}</td><td class="r">${pct(s.hit_rate_pct)}</td>
+    <td class="r">${s.n ? Math.round(s.staked_sek) + " kr" : "–"}</td><td class="r ${sign(s.profit_sek)}">${s.n ? kr(s.profit_sek) : "–"}</td>
+    <td class="r ${sign(s.roi_pct)}">${pct(s.roi_pct)}</td></tr>`;
+  return `<div class="note" style="margin:0 0 14px">Modellens prestation: ALLA förslag botten gav, med förslagets odds och insats – oavsett om du tog dem. ${S.open ? S.open + " förslag är öppna just nu." : ""}</div>
+    <div class="card"><h2 class="sec">Tagna, ej tagna och indragna</h2><div class="tablewrap"><table>
+    <tr><th>Förslag</th><th class="r">Avgjorda</th><th class="r">V–F–Void</th><th class="r">Träff</th><th class="r">Satsat</th><th class="r">Resultat</th><th class="r">ROI</th></tr>
+    ${row("Alla förslag", S.all || {}, "botens rekommendationer som helhet")}
+    ${row("Tagna", S.taken || {}, "det du spelade")}
+    ${row("Ej tagna", S.untaken || {}, "förslag du lät bli")}
+    ${row("Indragna", S.withdrawn || {}, "minus = indragningen skyddade dig, plus = den kostade")}
+    </table></div></div><div class="mt"></div>`;
 }
 
 function mvmHtml(M) {
@@ -826,7 +845,12 @@ function mvmHtml(M) {
 
 function render() {
   renderSpel(); renderAnalys();
-  document.getElementById("bokforing").innerHTML = ledgerHtml(data.ledger, data.bets, false) + mvmHtml(data.model_vs_market);
+  // Två skilda bokföringar: Bokföring = DINA tagna spel; Modellen = alla rekommendationer (tagna eller inte).
+  document.getElementById("bokforing").innerHTML = '<div class="note" style="margin:0 0 14px">Din personliga bokföring: bara spel du har tagit. Hur modellen presterar oavsett vad du tar finns under fliken Modellen.</div>'
+    + ledgerHtml(data.ledger, data.bets, false);
+  document.getElementById("modell").innerHTML = splitHtml(data.suggestions)
+    + ledgerHtml(data.recommended_ledger || {total: {}, by_market: {}, curve: [], calibration: []}, data.recommended || [], false, true)
+    + mvmHtml(data.model_vs_market);
   document.getElementById("skugga").innerHTML = ledgerHtml(data.shadow_ledger, data.shadow || [], true);
   document.getElementById("c-skugga").textContent = (data.shadow || []).filter(s => s.status === "SHADOW").length || "";
 }

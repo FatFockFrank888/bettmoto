@@ -229,6 +229,12 @@ def mode_grade(db: DatabaseManager, webhook_url: Optional[str], webhook_secret: 
         log.info("grade (props): %s", grade_props(db, on_real_graded=_props_graded_hook(db, webhook_url, webhook_secret)))
     except Exception:
         log.exception("grade (props): oväntat fel - försöker igen nästa körning.")
+    # Modellens bokföring: alla rekommenderade spel (tagna eller inte) till Sheets-fliken "Rekommenderade".
+    try:
+        from src.sheets_sync.suggestion_sync import sync_suggestions
+        log.info("grade: rekommenderade -> Sheets - %s", sync_suggestions(db, webhook_url, webhook_secret))
+    except Exception:
+        log.exception("grade: synk av rekommenderade spel misslyckades - försöker igen nästa körning.")
     from src.notifications.result_notifier import flush_results
     try:
         log.info("grade: resultatbesked - %s", flush_results(db, telegram_token, telegram_chat_id))

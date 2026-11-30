@@ -188,6 +188,11 @@ _ANALYZED_MATCHES_MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("shadow_reason", "TEXT"),
     # Indraget förslag (status WITHDRAWN): varför den nya analysen inte längre står för det.
     ("withdraw_reason", "TEXT"),
+    # Förslag som inte togs (EXPIRED) eller drogs tillbaka (WITHDRAWN) rättas ändå (src/suggestion_ledger.py):
+    ("hypo_status", "TEXT"),
+    ("hypo_profit_sek", "REAL"),
+    # Senast synkade läge till Sheets-fliken "Förslag" (src/sheets_sync/suggestion_sync.py).
+    ("sheet_sync", "TEXT"),
 )
 
 # Spelstatusar (analyzed_matches.status):
@@ -549,6 +554,32 @@ class DatabaseManager:
         with self.connect() as conn:
             conn.execute("UPDATE line_snapshots SET status = ? WHERE match_id = ? AND market = ? AND selection = ?",
                          (status, match_id, market, selection))
+
+    def get_untaken_to_grade(self) -> list[dict[str, Any]]:
+        """Ej tagna (EXPIRED) och indragna (WITHDRAWN) förslag som ännu inte rättats."""
+        with self.connect() as conn:
+            cur = conn.execute("SELECT * FROM analyzed_matches WHERE is_shadow = 0 AND status IN ('EXPIRED', 'WITHDRAWN') "
+                               "AND hypo_status IS NULL")
+            return [dict(r) for r in cur.fetchall()]
+
+    def set_hypothetical_result(self, match_id: str, market: str, selection: str, status: str,
+                                profit_sek: float) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute("UPDATE analyzed_matches SET hypo_status = ?, hypo_profit_sek = ? WHERE match_id = ? "
+                               "AND market = ? AND selection = ? AND status IN ('EXPIRED', 'WITHDRAWN')",
+                               (status, profit_sek, match_id, market, selection))
+            return cur.rowcount == 1
+
+    def get_suggestion_rows(self) -> list[dict[str, Any]]:
+        """Alla riktiga förslag (inte skuggspel), oavsett status - underlag för Förslag-bokföringen."""
+        with self.connect() as conn:
+            cur = conn.execute("SELECT * FROM analyzed_matches WHERE is_shadow = 0 ORDER BY created_at")
+            return [dict(r) for r in cur.fetchall()]
+
+    def set_sheet_sync(self, match_id: str, market: str, selection: str, state: str) -> None:
+        with self.connect() as conn:
+            conn.execute("UPDATE analyzed_matches SET sheet_sync = ? WHERE match_id = ? AND market = ? AND selection = ?",
+                         (state, match_id, market, selection))
 
     def get_match_by_id(self, row_id: int) -> Optional[dict[str, Any]]:
         with self.connect() as conn:

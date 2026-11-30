@@ -95,8 +95,10 @@ def grade_props(db: DatabaseManager, now: Optional[datetime] = None, fetch: Fetc
     bets = [r for r in db.get_matches_by_status("PENDING") + db.get_matches_by_status("SHADOW")
             if r.get("sport") == "props" and started(r)]
     snaps = [r for r in db.get_line_snapshots(status="OPEN", sport="props") if started(r)]
+    untaken = [r for r in db.get_untaken_to_grade() if r.get("sport") == "props" and started(r)]
+    counts["graded_untaken"] = 0
     boxes: dict[str, Optional[dict]] = {}
-    for gid in {g for r in bets + snaps if (ids := split_match_id(r["match_id"])) for g in (ids[0],)}:
+    for gid in {g for r in bets + snaps + untaken if (ids := split_match_id(r["match_id"])) for g in (ids[0],)}:
         boxes[gid] = parse_box(fetch(SUMMARY_URL.format(gid=gid)))
     for r in bets:
         gid, pid = split_match_id(r["match_id"]) or (None, None)
@@ -121,6 +123,15 @@ def grade_props(db: DatabaseManager, now: Optional[datetime] = None, fetch: Fetc
             counts["graded"] += 1
             if on_real_graded:
                 on_real_graded(r, status, profit, note)
+    for r in untaken:   # ej tagna/indragna förslag: hypotetiskt utfall med förslagets insats
+        gid, pid = split_match_id(r["match_id"]) or (None, None)
+        box = boxes.get(gid)
+        if not box or not box["completed"] or r.get("line") is None or r.get("pick") not in ("Over", "Under"):
+            continue
+        res = outcome(box["players"].get(pid), r["market"], r["pick"], float(r["line"]), float(r["odds"]),
+                      float(r["stake_sek"]))
+        if res is not None and db.set_hypothetical_result(r["match_id"], r["market"], r["selection"], res[0], res[1]):
+            counts["graded_untaken"] += 1
     for r in snaps:
         gid, pid = split_match_id(r["match_id"]) or (None, None)
         box = boxes.get(gid)

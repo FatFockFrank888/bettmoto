@@ -75,6 +75,17 @@ function doPost(e) {
       return _json({ok: false, error: "forbidden"});
     }
 
+    // Modellens bokföring (2026-12-01): ALLA rekommenderade spel, tagna eller inte, på en egen flik -
+    // skild från användarens personliga bokföring ("Bets"). Se src/sheets_sync/suggestion_sync.py.
+    if (body.action === "SUGGESTION_UPSERT") {
+      const ssR = SpreadsheetApp.openById((body.sport === "nba" || body.sport === "props") ? NBA_SHEET_ID : TENNIS_SHEET_ID);
+      const recSheet = ssR.getSheetByName(body.sport === "props" ? "PropsRekommenderade" : "Rekommenderade");
+      if (!recSheet) {
+        return _json({ok: false, error: "recommended_sheet_not_found"});
+      }
+      return _json({ok: true, inserted: _upsertSuggestion(recSheet, body)});
+    }
+
     // Player props (2026-11-30) bokförs i NBA-arket, på en egen flik "Props" med egen översikt.
     const sheetId = (body.sport === "nba" || body.sport === "props") ? NBA_SHEET_ID : TENNIS_SHEET_ID;
     const ss = SpreadsheetApp.openById(sheetId);
@@ -223,6 +234,29 @@ function _applyGrade(sheet, body) {
     }
   }
   return false; // ingen matchande rad hittad - main.py/grader.py loggar redan detta lokalt
+}
+
+// Kolumnerna A-R är exakt desamma som i "Bets" (översiktens formler återanvänds), plus S-U.
+// Finns nyckeln (kolumn O) redan uppdateras raden, annars läggs den till. Returnerar true vid ny rad.
+function _upsertSuggestion(sheet, body) {
+  const key = _rowKey(body.match_id, body.market, body.selection);
+  const created = body.created_at ? new Date(body.created_at) : new Date();
+  const start = body.start_time ? new Date(body.start_time) : "";
+  const row = [
+    created, body.match_id, body.match, body.market, body.selection,
+    body.odds, body.no_vig_prob, body.model_prob, body.edge_pct, body.stake_sek,
+    body.status || "PENDING", body.profit_sek != null ? body.profit_sek : "",
+    (body.key_factors || []).join(" | "), (body.risk_flags || []).join(" | "), key,
+    body.line != null ? body.line : "", BOOKMAKER_NAMES[body.bookmaker] || body.bookmaker || "",
+    body.min_odds != null ? body.min_odds : "", body.taken || "", body.reason || "", start,
+  ];
+  const found = sheet.getRange("O:O").createTextFinder(key).matchEntireCell(true).findNext();
+  if (found) {
+    sheet.getRange(found.getRow(), 1, 1, row.length).setValues([row]);
+    return false;
+  }
+  sheet.appendRow(row);
+  return true;
 }
 
 function _json(obj) {

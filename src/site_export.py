@@ -18,6 +18,7 @@ from typing import Any, Optional
 
 from src.data_fetchers import espn_fetcher as ef
 from src.database.db_manager import DatabaseManager
+from src.suggestion_ledger import as_settled_rows, category
 from src.utils.entity_resolver import normalize_name, resolve_tennis_player
 from src.utils.net_utils import FetchJson, http_get_json
 
@@ -206,6 +207,13 @@ def _sport_payload(db: DatabaseManager, sport: str, live_scores: list[ef.LiveSco
         "ledger": ledger(real),
         "shadow_ledger": ledger(shadow),
         "model_vs_market": model_vs_market(db.get_line_snapshots(sport=sport)),
+        # Modellens bokföring: alla rekommendationer, tagna eller inte (src/suggestion_ledger.py)
+        "recommended_ledger": ledger(as_settled_rows(rows)),
+        "recommended": [{**_bet_to_json(r), "category": r["category"]} for r in sorted(
+            as_settled_rows(rows), key=lambda r: (r.get("start_time") or "", r["created_at"]), reverse=True)[:300]],
+        "suggestions": {cat or "all": ledger(as_settled_rows(rows, cat))["total"]
+                        for cat in (None, "taken", "untaken", "withdrawn")}
+                       | {"open": sum(1 for r in rows if category(r) == "open")},
     }
 
 
