@@ -30,3 +30,53 @@ Script-webbapp är ditt eget konto-samtycke):
 **Om du behöver ändra scriptet senare:** samma Extensions → Apps Script, redigera, Deploy →
 **Manage deployments** → redigera (pennan) → **Version: New version** → Deploy. En ren omdeploy
 utan att välja "New version" uppdaterar INTE den redan publicerade webbapp-URL:en.
+
+---
+
+## FAS: "Ta spelet" (2026-11-30) - ytterligare engångssteg
+
+`Code.gs` är redan uppdaterad (steg 3 ovan) med stöd för att en knapptryckning - på sajten ELLER i
+Telegram - ska bekräfta ett föreslaget spel OMEDELBART (inte vänta på nästa 30-minanderskörning).
+Två saker till krävs, båda engångsmoment bara du kan göra:
+
+### A. Lägg en GitHub Personal Access Token i Apps Scripts Script Properties
+
+Scriptet behöver kunna trigga en GitHub Actions-körning åt dig. Token:en lagras i Apps Scripts
+EGNA, dolda inställningar (Script Properties) - ALDRIG i `Code.gs`-koden, där vem som helst med
+redigeringsåtkomst annars skulle kunna läsa den.
+
+1. Gå till [github.com/settings/tokens](https://github.com/settings/tokens) → **Generate new
+   token (classic)**.
+2. Ge den ett namn (t.ex. "bettmoto-apps-script"), ingen utgångsdatum behövs men välj gärna ett.
+3. Kryssa ENDAST i scopet **repo** (behövs för att trigga en körning i ett publikt repo via
+   repository_dispatch - ett smalare "fine-grained" token med enbart "Contents: write" +
+   "Actions: write" på just `FatFockFrank888/bettmoto` fungerar också om du föredrar det).
+4. Generate token - kopiera den direkt (visas bara en gång).
+5. I Apps Script-editorn (samma som förut): kugghjulet **Project Settings** (vänstermenyn) →
+   scrolla ner till **Script Properties** → **Add script property**.
+6. Property: `GITHUB_PAT`, Value: klistra in token:en. Spara.
+7. Lägg till EN till rad samma väg: Property `TELEGRAM_BOT_TOKEN`, Value: din bot-token (samma
+   värde som `TELEGRAM_BOT_TOKEN` i `.env`) - används bara för att svara Telegram när knappen
+   trycks (`answerCallbackQuery`), aldrig för att skicka meddelanden (det gör Python).
+
+### B. Peka Telegrams knapptryckningar på samma Apps Script-URL
+
+Kör EN gång (byt ut `<BOT_TOKEN>` och `<WEBHOOK_URL>` mot din riktiga bot-token respektive den
+redan deployade Apps Script-URL:en från steg 7 ovan):
+
+```powershell
+curl "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook?url=<WEBHOOK_URL>"
+```
+
+Ett svar med `"ok":true` bekräftar att det funkade. Efter detta skickar Telegram automatiskt varje
+knapptryck till Apps Script - inget mer att göra där.
+
+### C. Nya GitHub Secrets
+
+Utöver de sex som redan finns (se huvud-README/CLAUDE.md), lägg till:
+`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TAKE_SECRET` (samma tre värden som i din `.env`).
+
+### D. Slå på GitHub Pages för repot
+
+Settings → Pages (i `FatFockFrank888/bettmoto` på GitHub) → **Source**: välj **GitHub Actions**
+(inte en gren). Sajten publiceras sedan automatiskt av `live-and-grade.yml`/`bet-taken.yml`.

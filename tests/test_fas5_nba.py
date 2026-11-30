@@ -277,19 +277,19 @@ def _fail_if_called(*_a, **_k):
 def test_mode_live_nba_without_stat_api_key_skips_entirely(tmp_path, monkeypatch):
     db = DatabaseManager(tmp_path / "n1.db")
     monkeypatch.setattr(app.ef, "fetch_upcoming_matches", _fail_if_called)   # inget nätverksanrop ska ske
-    counts = app.mode_live_nba(db, bankroll_sek=10000, webhook_url=None,
+    counts = app.mode_live_nba(db, bankroll_sek=10000,
                                stat_api_key=None, now=NOW)
     assert counts == {"analyzed": 0, "skipped_unresolved_team": 0, "skipped_no_stats": 0,
-                      "skipped_no_odds": 0, "sent": 0}
+                      "skipped_no_odds": 0, "suggested": 0}
 
 
 def test_mode_live_nba_without_league_averages_skips(tmp_path, monkeypatch):
     db = DatabaseManager(tmp_path / "n2.db")
     monkeypatch.setattr(app.ef, "fetch_upcoming_matches", _fail_if_called)   # inget nätverksanrop ska ske
-    counts = app.mode_live_nba(db, bankroll_sek=10000, webhook_url=None,
+    counts = app.mode_live_nba(db, bankroll_sek=10000,
                                stat_api_key="KEY", now=NOW)
     assert counts == {"analyzed": 0, "skipped_unresolved_team": 0, "skipped_no_stats": 0,
-                      "skipped_no_odds": 0, "sent": 0}   # inget ligasnitt sparat -> hoppar över utan krasch
+                      "skipped_no_odds": 0, "suggested": 0}   # inget ligasnitt sparat -> hoppar över utan krasch
 
 
 def test_mode_live_nba_full_pipeline(tmp_path, monkeypatch):
@@ -340,7 +340,7 @@ def test_mode_live_nba_full_pipeline(tmp_path, monkeypatch):
     monkeypatch.setattr(app, "predict_nba_game", lambda home_team, away_team, *a, **kw:
                         predict_calls.append((home_team, away_team)) or orig_predict(home_team, away_team, *a, **kw))
 
-    counts = app.mode_live_nba(db, bankroll_sek=10000, webhook_url=None,
+    counts = app.mode_live_nba(db, bankroll_sek=10000,
                                stat_api_key="FAKEKEY", now=NOW)
     assert counts["skipped_unresolved_team"] == 0 and counts["skipped_no_stats"] == 0
     assert counts["skipped_no_odds"] == 0
@@ -355,9 +355,9 @@ def test_mode_live_nba_full_pipeline(tmp_path, monkeypatch):
     assert away_team_inputs.is_back_to_back is False   # LAL: ingen match dagen innan
 
 
-def test_mode_live_nba_forwards_webhook_secret(tmp_path, monkeypatch):
-    """FAS 6: webhook_secret som mode_live_nba fått in ska nå send_approved_bet oförändrat - annars
-    avvisar Apps Script-sidan allt (403) trots en korrekt satt hemlighet i .env."""
+def test_mode_live_nba_forwards_telegram_credentials(tmp_path, monkeypatch):
+    """FAS: 'Ta spelet' - telegram_token/telegram_chat_id som mode_live_nba fått in ska nå
+    suggest_bet oförändrat, annars skickas inget förslag ut trots korrekt konfigurerad bot."""
     db = DatabaseManager(tmp_path / "sec_nba.db")
     db.upsert_nba_league_averages(stat_nba.current_nba_season_id(NOW), 98.0, 113.0)
     match = UpcomingMatch(
@@ -380,17 +380,18 @@ def test_mode_live_nba_forwards_webhook_secret(tmp_path, monkeypatch):
         "pace_last10": 99.0, "pace_season": 99.0, "ortg": 115.0, "drtg": 108.0, "is_back_to_back": is_back_to_back,
     })
     # Tvingar PASS oavsett vad den riktiga edge-uträkningen råkar ge för denna syntetiska data -
-    # testet gäller bara att secret FÖRS VIDARE till send_approved_bet, inte Kelly-matematiken.
+    # testet gäller bara att telegram-uppgifterna FÖRS VIDARE till suggest_bet, inte Kelly-matematiken.
     monkeypatch.setattr(app, "evaluate_bet", lambda **kw: DecisionResult(
         match_id="e1", sport="nba", match_name="Lakers at Celtics", market="h2h", selection="Boston Celtics",
         odds=1.80, no_vig_prob=0.6, model_prob=0.65, edge_pct=5.0, stake_sek=100.0, stealth_status="PASS",
     ))
-    secret_calls = []
-    monkeypatch.setattr(app, "send_approved_bet", lambda decision, url, db, secret=None: secret_calls.append(secret) or "SENT")
+    telegram_calls = []
+    monkeypatch.setattr(app, "suggest_bet", lambda decision, db, telegram_token=None, telegram_chat_id=None:
+                        telegram_calls.append((telegram_token, telegram_chat_id)) or "SUGGESTED")
 
-    app.mode_live_nba(db, bankroll_sek=10000, webhook_url="http://x",
-                      stat_api_key="FAKEKEY", now=NOW, webhook_secret="s3cr3t")
-    assert secret_calls == ["s3cr3t"]
+    app.mode_live_nba(db, bankroll_sek=10000, stat_api_key="FAKEKEY", now=NOW,
+                      telegram_token="TOK", telegram_chat_id="123")
+    assert telegram_calls == [("TOK", "123")]
 
 
 def test_mode_live_nba_unresolved_team_abbreviation_skips_without_crash(tmp_path, monkeypatch):
@@ -410,7 +411,7 @@ def test_mode_live_nba_unresolved_team_abbreviation_skips_without_crash(tmp_path
     monkeypatch.setattr(app, "aggregate_news", lambda: [])
     monkeypatch.setattr(app, "resolve_nba_team", lambda name: "BOS" if "Celtics" in name else "ZZZ")
 
-    counts = app.mode_live_nba(db, bankroll_sek=10000, webhook_url=None,
+    counts = app.mode_live_nba(db, bankroll_sek=10000,
                                stat_api_key="FAKEKEY", now=NOW)
     assert counts["skipped_unresolved_team"] == 1
     assert counts.get("errors", 0) == 0

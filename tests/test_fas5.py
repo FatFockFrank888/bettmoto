@@ -2,6 +2,7 @@
 Inga riktiga nätverksanrop eller API-nycklar - allt injiceras (samma mönster som Fas 2-4)."""
 from __future__ import annotations
 
+import json
 import math
 import random
 from datetime import datetime, timedelta, timezone
@@ -20,7 +21,7 @@ from src.data_fetchers.espn_fetcher import UpcomingMatch
 from src.data_fetchers.news_aggregator import NewsItem
 from src.database.db_manager import DatabaseManager
 from src.grader import grade_pending_bets
-from src.sheets_sync.webhook_sender import send_approved_bet, send_grade_update
+from src.sheets_sync.webhook_sender import confirm_and_publish, send_grade_update, suggest_bet
 from src.utils.tournament_surface import build_tournament_surface_index, resolve_tournament_surface, update_tournament_surfaces
 
 NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
@@ -235,17 +236,33 @@ def test_run_backtest_raises_without_enough_history(tmp_path, monkeypatch):
 
 
 # ===================================================================== webhook_sender
-def test_send_approved_bet_not_pass_short_circuits(tmp_path):
+def test_suggest_bet_not_pass_short_circuits(tmp_path):
     from src.agents.decision_engine import DecisionResult
     db = DatabaseManager(tmp_path / "w.db")
     decision = DecisionResult(match_id="m1", sport="tennis", match_name="A v B", market="h2h",
                               selection="A", odds=2.0, no_vig_prob=0.5, model_prob=0.5, edge_pct=0.0,
                               stake_sek=0.0, stealth_status="REJECT_LOW_EDGE")
-    assert send_approved_bet(decision, "http://x", db) == "NOT_PASS"
-    assert db.get_matches_by_status("PENDING") == []
+    assert suggest_bet(decision, db) == "NOT_PASS"
+    assert db.get_matches_by_status("SUGGESTED") == []
 
 
-def test_send_approved_bet_sends_and_dedupes(tmp_path):
+def test_suggest_bet_creates_suggestion_and_dedupes(tmp_path):
+    """FAS: 'Ta spelet' - ett PASS-beslut lagras som SUGGESTED, skickas INTE till Sheets än."""
+    from src.agents.decision_engine import DecisionResult
+    db = DatabaseManager(tmp_path / "w.db")
+    decision = DecisionResult(match_id="m1", sport="tennis", match_name="A v B", market="h2h",
+                              selection="A", odds=2.0, no_vig_prob=0.48, model_prob=0.55, edge_pct=10.0,
+                              stake_sek=200.0, stealth_status="PASS", key_factors=["Elo: +100"])
+    assert suggest_bet(decision, db) == "SUGGESTED"
+    rows = db.get_matches_by_status("SUGGESTED")
+    assert len(rows) == 1 and rows[0]["match_id"] == "m1"
+    assert json.loads(rows[0]["key_factors_json"]) == ["Elo: +100"]
+    # samma spel igen -> dubblett
+    assert suggest_bet(decision, db) == "DUPLICATE"
+    assert len(db.get_matches_by_status("SUGGESTED")) == 1
+
+
+def test_suggest_bet_sends_telegram_when_configured(tmp_path):
     from src.agents.decision_engine import DecisionResult
     db = DatabaseManager(tmp_path / "w.db")
     decision = DecisionResult(match_id="m1", sport="tennis", match_name="A v B", market="h2h",
@@ -253,37 +270,67 @@ def test_send_approved_bet_sends_and_dedupes(tmp_path):
                               stake_sek=200.0, stealth_status="PASS")
     calls = []
     post = lambda url, payload: calls.append(payload) or {"ok": True}
-    assert send_approved_bet(decision, "http://x", db, post=post) == "SENT"
-    assert len(calls) == 1 and calls[0]["action"] == "NEW_BET"
-    # samma spel igen -> dubblett, INGEN ny POST
-    assert send_approved_bet(decision, "http://x", db, post=post) == "DUPLICATE"
-    assert len(calls) == 1
-    assert len(db.get_matches_by_status("PENDING")) == 1
+    assert suggest_bet(decision, db, telegram_token="TOK", telegram_chat_id="123", telegram_post=post) == "SUGGESTED"
+    assert len(calls) == 1 and calls[0]["chat_id"] == "123"
+    assert "reply_markup" in calls[0]   # "Ta spelet"-knappen
 
 
-def test_send_approved_bet_post_failure_does_not_retry_silently(tmp_path):
+def test_suggest_bet_telegram_failure_does_not_lose_the_suggestion(tmp_path):
     from src.agents.decision_engine import DecisionResult
     db = DatabaseManager(tmp_path / "w.db")
     decision = DecisionResult(match_id="m1", sport="tennis", match_name="A v B", market="h2h",
                               selection="A", odds=2.0, no_vig_prob=0.48, model_prob=0.55, edge_pct=10.0,
                               stake_sek=200.0, stealth_status="PASS")
-    assert send_approved_bet(decision, "http://x", db, post=lambda u, p: None) == "POST_FAILED"
-    # raden finns trots misslyckad POST (dubblettskyddet gäller framåt, se moduldocstring)
-    assert len(db.get_matches_by_status("PENDING")) == 1
+    status = suggest_bet(decision, db, telegram_token="TOK", telegram_chat_id="123", telegram_post=lambda u, p: None)
+    assert status == "SUGGESTED"   # Telegram-fel förloras inte - raden finns ändå lokalt
+    assert len(db.get_matches_by_status("SUGGESTED")) == 1
 
 
-def test_send_approved_bet_includes_shared_secret_for_apps_script_routing(tmp_path):
+def test_confirm_and_publish_requires_an_existing_suggestion(tmp_path):
+    """Ett TAKE_BET mot ett match_id/market/selection som ALDRIG föreslagits (t.ex. ett
+    förfalskat anrop mot sajtens begränsade TAKE_SECRET) ska INTE skapa något spel."""
+    db = DatabaseManager(tmp_path / "w.db")
+    calls = []
+    post = lambda url, payload: calls.append(payload) or {"ok": True}
+    status = confirm_and_publish("ghost", "h2h", "Nobody", "nba", db, "http://x", post=post)
+    assert status == "NOT_FOUND" and calls == []
+
+
+def test_confirm_and_publish_sends_new_bet_with_secret_and_stored_key_factors(tmp_path):
     """FAS 6: Apps Script-sidan avvisar allt utan rätt `secret` i JSON-kroppen (inte en header -
-    doPost(e) exponerar inga request-headers, se webhook_sender.py:s moduldocstring)."""
+    doPost(e) exponerar inga request-headers, se webhook_sender.py:s moduldocstring). Odds/edge/
+    key_factors som skickas är de som gällde NÄR FÖRSLAGET SKAPADES, inte omräknat vid bekräftelse."""
     from src.agents.decision_engine import DecisionResult
     db = DatabaseManager(tmp_path / "w.db")
     decision = DecisionResult(match_id="m1", sport="nba", match_name="A v B", market="h2h",
                               selection="A", odds=2.0, no_vig_prob=0.48, model_prob=0.55, edge_pct=10.0,
-                              stake_sek=200.0, stealth_status="PASS")
+                              stake_sek=200.0, stealth_status="PASS", key_factors=["Pace: 99"],
+                              risk_flags=["B2B"])
+    assert suggest_bet(decision, db) == "SUGGESTED"
     calls = []
     post = lambda url, payload: calls.append(payload) or {"ok": True}
-    send_approved_bet(decision, "http://x", db, post=post, secret="s3cr3t")
-    assert calls[0]["secret"] == "s3cr3t" and calls[0]["sport"] == "nba"
+    status = confirm_and_publish("m1", "h2h", "A", "nba", db, "http://x", post=post, secret="s3cr3t")
+    assert status == "PUBLISHED"
+    assert calls[0]["secret"] == "s3cr3t" and calls[0]["sport"] == "nba" and calls[0]["action"] == "NEW_BET"
+    assert calls[0]["odds"] == 2.0 and calls[0]["edge_pct"] == 10.0
+    assert calls[0]["key_factors"] == ["Pace: 99"] and calls[0]["risk_flags"] == ["B2B"]
+    assert db.get_match("m1", "h2h", "A")["status"] == "PENDING"
+    # bekräftas en gång till (t.ex. ett dubbelt knapptryck) -> ingen ny publicering
+    assert confirm_and_publish("m1", "h2h", "A", "nba", db, "http://x", post=post, secret="s3cr3t") == "NOT_FOUND"
+    assert len(calls) == 1
+
+
+def test_confirm_and_publish_post_failure_does_not_retry_silently(tmp_path):
+    from src.agents.decision_engine import DecisionResult
+    db = DatabaseManager(tmp_path / "w.db")
+    decision = DecisionResult(match_id="m1", sport="tennis", match_name="A v B", market="h2h",
+                              selection="A", odds=2.0, no_vig_prob=0.48, model_prob=0.55, edge_pct=10.0,
+                              stake_sek=200.0, stealth_status="PASS")
+    suggest_bet(decision, db)
+    status = confirm_and_publish("m1", "h2h", "A", "tennis", db, "http://x", post=lambda u, p: None)
+    assert status == "POST_FAILED"
+    # raden är ändå bekräftad lokalt (PENDING) trots misslyckad POST - samma princip som tidigare
+    assert db.get_match("m1", "h2h", "A")["status"] == "PENDING"
 
 
 def test_http_post_json_retries_then_succeeds(monkeypatch):
@@ -472,7 +519,7 @@ def test_mode_live_tennis_skips_unknown_surface_without_crashing(tmp_path, monke
     monkeypatch.setattr(app.ef, "fetch_upcoming_matches", lambda tour, now, window_hours=36: [match] if tour == "atp" else [])
     monkeypatch.setattr(app, "aggregate_news", lambda: [])
     monkeypatch.setattr(app.kambi, "fetch_matches", lambda tour: {})
-    counts = app.mode_live_tennis(db, bankroll_sek=10000, webhook_url=None, now=NOW)
+    counts = app.mode_live_tennis(db, bankroll_sek=10000, now=NOW)
     assert counts["skipped_unknown_surface"] == 1 and counts["analyzed"] == 0
 
 
@@ -494,7 +541,7 @@ def test_mode_live_tennis_full_pipeline_with_surface_and_odds(tmp_path, monkeypa
         app.kambi.DeviggedLine(outcome_name="Player Two", true_prob=0.4, best_price=2.30, best_bookmaker="paf", n_bookmakers=1),
     ])
     monkeypatch.setattr(app, "aggregate_news", lambda: [])
-    # Spionerar på evaluate_bet (anropas ALLTID, oavsett PASS/REJECT) - inte send_approved_bet
+    # Spionerar på evaluate_bet (anropas ALLTID, oavsett PASS/REJECT) - inte suggest_bet
     # (bara anropad vid PASS, och den riktiga edgen här kan hamna på REJECT_ANOMALY beroende på
     # testdatans Elo-skillnad - det är inte vad det här testet ska bero på).
     calls = []
@@ -506,7 +553,7 @@ def test_mode_live_tennis_full_pipeline_with_surface_and_odds(tmp_path, monkeypa
 
     monkeypatch.setattr(app, "evaluate_bet", spying_evaluate_bet)
 
-    counts = app.mode_live_tennis(db, bankroll_sek=10000, webhook_url="http://x",
+    counts = app.mode_live_tennis(db, bankroll_sek=10000,
                                   surface_resolver=lambda name: "hard", now=NOW)
     assert counts["analyzed"] == 1
     assert counts["skipped_no_odds"] == 0 and counts["skipped_unresolved_player"] == 0
@@ -517,9 +564,9 @@ def test_mode_live_tennis_full_pipeline_with_surface_and_odds(tmp_path, monkeypa
     assert calls[0]["match_name"] == "One vs Two"
 
 
-def test_mode_live_tennis_forwards_webhook_secret(tmp_path, monkeypatch):
-    """FAS 6: webhook_secret som mode_live_tennis fått in ska nå send_approved_bet oförändrat -
-    annars avvisar Apps Script-sidan allt (403) trots en korrekt satt hemlighet i .env."""
+def test_mode_live_tennis_forwards_telegram_credentials(tmp_path, monkeypatch):
+    """FAS: 'Ta spelet' - telegram_token/telegram_chat_id som mode_live_tennis fått in ska nå
+    suggest_bet oförändrat, annars skickas inget förslag ut trots korrekt konfigurerad bot."""
     from src.agents.decision_engine import DecisionResult
 
     db = DatabaseManager(tmp_path / "sec1.db")
@@ -543,12 +590,13 @@ def test_mode_live_tennis_forwards_webhook_secret(tmp_path, monkeypatch):
         match_id="e1", sport="tennis", match_name="One vs Two", market="h2h", selection="Player One",
         odds=1.70, no_vig_prob=0.6, model_prob=0.65, edge_pct=5.0, stake_sek=100.0, stealth_status="PASS",
     ))
-    secret_calls = []
-    monkeypatch.setattr(app, "send_approved_bet", lambda decision, url, db, secret=None: secret_calls.append(secret) or "SENT")
+    telegram_calls = []
+    monkeypatch.setattr(app, "suggest_bet", lambda decision, db, telegram_token=None, telegram_chat_id=None:
+                        telegram_calls.append((telegram_token, telegram_chat_id)) or "SUGGESTED")
 
-    app.mode_live_tennis(db, bankroll_sek=10000, webhook_url="http://x",
-                         surface_resolver=lambda name: "hard", now=NOW, webhook_secret="s3cr3t")
-    assert secret_calls == ["s3cr3t"]
+    app.mode_live_tennis(db, bankroll_sek=10000, telegram_token="TOK", telegram_chat_id="123",
+                         surface_resolver=lambda name: "hard", now=NOW)
+    assert telegram_calls == [("TOK", "123")]
 
 
 def test_mode_live_tennis_matches_correct_player_regardless_of_odds_outcome_order(tmp_path, monkeypatch):
@@ -580,10 +628,52 @@ def test_mode_live_tennis_matches_correct_player_regardless_of_odds_outcome_orde
 
     monkeypatch.setattr(app, "evaluate_bet", spying_evaluate_bet)
 
-    app.mode_live_tennis(db, bankroll_sek=10000, webhook_url="http://x",
+    app.mode_live_tennis(db, bankroll_sek=10000,
                         surface_resolver=lambda name: "hard", now=NOW)
     assert len(calls) == 1
     assert calls[0]["selection"] == "Player One" and calls[0]["best_price"] == pytest.approx(1.70, abs=1e-9)
+
+
+def test_mode_process_taken_publishes_and_sends_telegram_confirmation(tmp_path, monkeypatch):
+    """FAS: 'Ta spelet' end-to-end genom main.py:s tunna CLI-lager."""
+    from src.agents.decision_engine import DecisionResult
+
+    db = DatabaseManager(tmp_path / "taken.db")
+    decision = DecisionResult(match_id="m1", sport="nba", match_name="A v B", market="h2h",
+                              selection="A", odds=1.8, no_vig_prob=0.55, model_prob=0.6, edge_pct=5.0,
+                              stake_sek=150.0, stealth_status="PASS")
+    assert suggest_bet(decision, db) == "SUGGESTED"
+
+    webhook_calls = []
+    telegram_calls = []
+    monkeypatch.setattr(app, "confirm_and_publish", lambda match_id, market, selection, sport, db, url, secret=None:
+                        webhook_calls.append((match_id, sport)) or "PUBLISHED")
+    monkeypatch.setattr("src.notifications.telegram_sender.send_confirmation",
+                       lambda token, chat_id, match_name, selection, stake_sek: telegram_calls.append(
+                           (token, chat_id, match_name, selection, stake_sek)) or True)
+
+    status = app.mode_process_taken(db, "nba", "m1", "h2h", "A", "http://x", webhook_secret="s3cr3t",
+                                    telegram_token="TOK", telegram_chat_id="123")
+    assert status == "PUBLISHED"
+    assert webhook_calls == [("m1", "nba")]
+    assert telegram_calls == [("TOK", "123", "A v B", "A", 150.0)]
+
+
+def test_mode_process_taken_without_webhook_url_does_not_crash(tmp_path):
+    db = DatabaseManager(tmp_path / "taken2.db")
+    assert app.mode_process_taken(db, "nba", "m1", "h2h", "A", None) == "POST_FAILED"
+
+
+def test_mode_process_taken_not_found_sends_no_telegram_confirmation(tmp_path, monkeypatch):
+    """Ett TAKE_BET mot ett påhittat/redan bekräftat spel ska INTE trigga en falsk
+    "taget"-bekräftelse i Telegram."""
+    db = DatabaseManager(tmp_path / "taken3.db")
+    telegram_calls = []
+    monkeypatch.setattr("src.notifications.telegram_sender.send_confirmation",
+                       lambda *a, **kw: telegram_calls.append(True) or True)
+    status = app.mode_process_taken(db, "nba", "ghost", "h2h", "Nobody", "http://x",
+                                    telegram_token="TOK", telegram_chat_id="123")
+    assert status == "NOT_FOUND" and telegram_calls == []
 
 
 def test_mode_update_db_and_mode_grade_wire_through(tmp_path, monkeypatch):
@@ -855,7 +945,7 @@ def test_mode_live_tennis_prefers_live_tennis_api_over_fallback_resolver(tmp_pat
     orig_evaluate_bet = app.evaluate_bet
     monkeypatch.setattr(app, "evaluate_bet", lambda **kw: calls.append(kw) or orig_evaluate_bet(**kw))
 
-    counts = app.mode_live_tennis(db, bankroll_sek=10000, webhook_url=None,
+    counts = app.mode_live_tennis(db, bankroll_sek=10000,
                                   surface_resolver=lambda name: surface_calls.append(name) or "clay",
                                   live_tennis_api_key="FAKEKEY", now=NOW)
     assert counts.get("errors", 0) == 0   # inget dolt undantag svaldes

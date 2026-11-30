@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BettMoto</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg: #0b0f14;
+  --panel: #121820;
+  --panel-2: #161e28;
+  --border: #232d3a;
+  --text: #e7edf5;
+  --text-dim: #8b98a9;
+  --accent: #35d08a;
+  --accent-dim: #1f7a52;
+  --red: #e2566b;
+  --blue: #4f8cff;
+  --gold: #e0b84b;
+  --radius: 14px;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font-family: 'Inter', system-ui, sans-serif;
+  min-height: 100vh;
+}
+header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 18px 28px; border-bottom: 1px solid var(--border);
+  position: sticky; top: 0; background: rgba(11,15,20,0.92); backdrop-filter: blur(8px); z-index: 10;
+}
+.logo { font-family: 'Barlow Condensed', sans-serif; font-weight: 700; font-size: 26px; letter-spacing: 0.5px; }
+.logo span { color: var(--accent); }
+nav.sports { display: flex; gap: 6px; background: var(--panel); border-radius: 999px; padding: 4px; }
+nav.sports button {
+  border: none; background: transparent; color: var(--text-dim); font-weight: 600; font-size: 14px;
+  padding: 8px 20px; border-radius: 999px; cursor: pointer; transition: all .15s;
+}
+nav.sports button.active { background: var(--accent); color: #06130c; }
+.updated { font-size: 12px; color: var(--text-dim); }
+main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 60px; }
+.grid { display: grid; grid-template-columns: 1.1fr 1fr; gap: 22px; align-items: start; }
+@media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+.section-title {
+  font-family: 'Barlow Condensed', sans-serif; font-weight: 700; font-size: 18px; letter-spacing: 0.5px;
+  text-transform: uppercase; color: var(--text-dim); margin: 0 0 12px 2px;
+}
+.cards { display: flex; flex-direction: column; gap: 12px; }
+.card {
+  background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px;
+}
+.live-card { position: relative; overflow: hidden; }
+.live-card.is-live::before {
+  content: "LIVE"; position: absolute; top: 12px; right: 14px; font-size: 10px; font-weight: 700;
+  letter-spacing: 1px; color: var(--accent); background: rgba(53,208,138,0.12); padding: 3px 8px; border-radius: 6px;
+}
+.matchup { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.team { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
+.team img { width: 28px; height: 28px; object-fit: contain; flex-shrink: 0; }
+.team-name { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.score { font-family: 'Barlow Condensed', sans-serif; font-size: 26px; font-weight: 700; min-width: 34px; text-align: right; }
+.clock { text-align: center; font-size: 12px; color: var(--text-dim); margin-top: 6px; }
+.bet { padding: 14px 16px; }
+.bet-top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.bet-match { font-weight: 600; font-size: 14px; }
+.bet-sel { color: var(--text-dim); font-size: 13px; margin-top: 2px; }
+.bet-meta { display: flex; gap: 16px; margin-top: 10px; font-size: 13px; color: var(--text-dim); }
+.bet-meta b { color: var(--text); font-weight: 600; }
+.badge { font-size: 11px; font-weight: 700; letter-spacing: 0.5px; padding: 3px 9px; border-radius: 999px; }
+.badge-PENDING { background: rgba(224,184,75,0.15); color: var(--gold); }
+.badge-SUGGESTED { background: rgba(79,140,255,0.15); color: var(--blue); }
+.badge-WON { background: rgba(53,208,138,0.15); color: var(--accent); }
+.badge-LOST { background: rgba(226,86,107,0.15); color: var(--red); }
+.badge-VOID { background: rgba(139,152,169,0.15); color: var(--text-dim); }
+.empty { color: var(--text-dim); font-size: 13px; padding: 20px; text-align: center; }
+.take-btn {
+  margin-top: 10px; width: 100%; padding: 9px; border: none; border-radius: 8px;
+  background: var(--accent); color: #06130c; font-weight: 700; font-size: 13px; cursor: pointer;
+}
+.take-btn:disabled { background: var(--border); color: var(--text-dim); cursor: default; }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">Bett<span>Moto</span></div>
+  <nav class="sports">
+    <button data-sport="nba" class="active">NBA</button>
+    <button data-sport="tennis">Tennis</button>
+  </nav>
+  <div class="updated" id="updated"></div>
+</header>
+<main>
+  <div class="grid">
+    <div>
+      <div class="section-title">Livescore</div>
+      <div class="cards" id="live-cards"><div class="empty">Laddar…</div></div>
+    </div>
+    <div>
+      <div class="section-title">Spel</div>
+      <div class="cards" id="bet-cards"><div class="empty">Laddar…</div></div>
+    </div>
+  </div>
+</main>
+<script>
+const REFRESH_MS = 60000;
+const WEBHOOK_URL = "__WEBHOOK_URL__";
+const TAKE_SECRET = "__TAKE_SECRET__";
+let currentSport = "nba";
+
+async function takeBet(sport, matchId, market, selection, btn) {
+  btn.disabled = true;
+  btn.textContent = "Tar spelet…";
+  try {
+    const resp = await fetch(WEBHOOK_URL, {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({action: "TAKE_BET", take_secret: TAKE_SECRET, sport, match_id: matchId, market, selection}),
+    });
+    const data = await resp.json();
+    if (data.ok) { btn.textContent = "Tas om hand…"; }
+    else { btn.textContent = "Kunde inte ta spelet"; btn.disabled = false; }
+  } catch (e) {
+    btn.textContent = "Kunde inte ta spelet"; btn.disabled = false;
+  }
+}
+
+function fmtTime(iso) {
+  try { return new Date(iso).toLocaleTimeString("sv-SE", {hour: "2-digit", minute: "2-digit"}); }
+  catch { return ""; }
+}
+
+function renderLive(live) {
+  const el = document.getElementById("live-cards");
+  if (!live.length) { el.innerHTML = '<div class="empty">Inga pågående eller nyss avslutade matcher.</div>'; return; }
+  el.innerHTML = live.map(s => `
+    <div class="card live-card ${s.state === "in" ? "is-live" : ""}">
+      <div class="matchup">
+        <div class="team">
+          ${s.home_logo ? `<img src="${s.home_logo}" alt="">` : ""}
+          <span class="team-name">${s.home}</span>
+        </div>
+        <div class="score">${s.home_score ?? "-"}</div>
+      </div>
+      <div class="matchup" style="margin-top:6px">
+        <div class="team">
+          ${s.away_logo ? `<img src="${s.away_logo}" alt="">` : ""}
+          <span class="team-name">${s.away}</span>
+        </div>
+        <div class="score">${s.away_score ?? "-"}</div>
+      </div>
+      <div class="clock">${s.state === "post" ? "Avslutad" : (s.clock || (s.period ? "Period " + s.period : ""))}</div>
+    </div>
+  `).join("");
+}
+
+function renderBets(bets) {
+  const el = document.getElementById("bet-cards");
+  if (!bets.length) { el.innerHTML = '<div class="empty">Inga spel ännu.</div>'; return; }
+  el.innerHTML = bets.map(b => `
+    <div class="card bet">
+      <div class="bet-top">
+        <div>
+          <div class="bet-match">${b.match}</div>
+          <div class="bet-sel">${b.selection} · ${b.market}</div>
+        </div>
+        <span class="badge badge-${b.status}">${b.status}</span>
+      </div>
+      <div class="bet-meta">
+        <span>Odds <b>${b.odds.toFixed(2)}</b></span>
+        <span>Edge <b>${b.edge_pct.toFixed(1)}%</b></span>
+        <span>Insats <b>${b.stake_sek.toFixed(0)} kr</b></span>
+        ${b.profit_sek != null ? `<span>Resultat <b>${b.profit_sek > 0 ? "+" : ""}${b.profit_sek.toFixed(0)} kr</b></span>` : ""}
+      </div>
+      ${b.status === "SUGGESTED" ? `<button class="take-btn" data-match-id="${b.match_id}" data-market="${b.market}" data-selection="${b.selection}">✅ Ta spelet</button>` : ""}
+    </div>
+  `).join("");
+}
+
+document.getElementById("bet-cards").addEventListener("click", (ev) => {
+  const btn = ev.target.closest(".take-btn");
+  if (!btn) return;
+  takeBet(currentSport, btn.dataset.matchId, btn.dataset.market, btn.dataset.selection, btn);
+});
+
+async function load() {
+  try {
+    const resp = await fetch(`${currentSport}/data.json?t=${Date.now()}`, {cache: "no-store"});
+    const data = await resp.json();
+    renderLive(data.live || []);
+    renderBets(data.bets || []);
+    document.getElementById("updated").textContent = "Uppdaterad " + fmtTime(data.generated_at);
+  } catch (e) {
+    document.getElementById("live-cards").innerHTML = '<div class="empty">Kunde inte läsa data just nu.</div>';
+  }
+}
+
+document.querySelectorAll("nav.sports button").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("nav.sports button").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    currentSport = btn.dataset.sport;
+    load();
+  });
+});
+
+load();
+setInterval(load, REFRESH_MS);
+</script>
+</body>
+</html>

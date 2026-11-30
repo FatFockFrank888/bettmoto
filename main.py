@@ -65,6 +65,20 @@ på Kambis plattform (verifierat mot oberoende branschkällor) och fanns INTE al
 (verifierat live: 25 bokmakare i ett riktigt NBA-svar, ingen av de tre - edgen räknades alltså mot
 bolag användaren inte kan spela hos). Kambis öppna flöde kräver ingen nyckel. `find_h2h_line`
 deviggar bara över de 1-3 bolag som FAKTISKT har matchen (aldrig gissat/antaget).
+
+"TA SPELET" (2026-11-30): ett PASS-beslut skickas INTE längre direkt till Sheets. Det lagras lokalt
+som status='SUGGESTED' (suggest_bet) och pushas som ett FÖRSLAG via Telegram med en "✅ Ta spelet"-
+knapp (src/notifications/telegram_sender.py) och visas likadant på sajten (src/site_export.py).
+Knapptrycket (sajten ELLER Telegram) routas via Apps Script (src/sheets_sync/apps_script/Code.gs)
+till GitHubs repository_dispatch, som OMEDELBART kör `--mode process-taken`
+(.github/workflows/bet-taken.yml) - detta bekräftar spelet lokalt (SUGGESTED -> PENDING) och
+publicerar FÖRST DÅ till Sheets (confirm_and_publish), med de odds/edge/key_factors som gällde
+NÄR FÖRSLAGET SKAPADES. Användaren bad uttryckligen om "nästan direkt", inte nästa schemalagda
+30-minanderskörning. Sajtens "Ta spelet"-knapp skyddas av en EGEN, begränsad hemlighet
+(TAKE_SECRET) - inte WEBHOOK_SHARED_SECRET - eftersom sajten är publik (GitHub Pages) och vem som
+helst kan läsa dess JS-källkod; ett läckt TAKE_SECRET kan bara trigga en bekräftelse av ett spel
+som redan var ett riktigt SUGGESTED-förslag (se db_manager.confirm_suggested_match), aldrig skapa
+ett helt påhittat spel.
 """
 from __future__ import annotations
 
@@ -91,7 +105,7 @@ from src.database.db_manager import DatabaseManager
 from src.grader import grade_pending_bets
 from src.models.nba_model import NbaTeamInputs, predict_nba_game
 from src.models.tennis_model import TennisPlayerInputs, predict_tennis_match
-from src.sheets_sync.webhook_sender import send_approved_bet
+from src.sheets_sync.webhook_sender import confirm_and_publish, suggest_bet
 from src.utils.entity_resolver import normalize_name, resolve_nba_team, resolve_tennis_player
 from src.utils.tournament_surface import resolve_tournament_surface, update_tournament_surfaces
 
@@ -160,6 +174,46 @@ def mode_grade(db: DatabaseManager, webhook_url: Optional[str], webhook_secret: 
     log.info("grade: klart - %s", counts)
 
 
+def mode_build_site(
+    db: DatabaseManager, webhook_url: Optional[str] = None, take_secret: Optional[str] = None,
+    out_dir: str = "site",
+) -> None:
+    """Bygger den statiska sajten (FAS: interface/overlay) - se src/site_export.py. Körs efter
+    varje live-and-grade-körning, publiceras av .github/workflows/pages.yml."""
+    from pathlib import Path
+
+    from src.site_export import build_site
+    build_site(db, Path(out_dir), webhook_url=webhook_url, take_secret=take_secret)
+    log.info("build-site: klart (%s).", out_dir)
+
+
+def mode_process_taken(
+    db: DatabaseManager, sport: str, match_id: str, market: str, selection: str,
+    webhook_url: Optional[str], webhook_secret: Optional[str] = None,
+    telegram_token: Optional[str] = None, telegram_chat_id: Optional[str] = None,
+) -> str:
+    """"Ta spelet" bekräftad (FAS: interface/overlay). Triggas av .github/workflows/bet-taken.yml
+    (repository_dispatch, `client_payload` ger sport/match_id/market/selection) - körs OMEDELBART,
+    inte på nästa schemalagda 30-minuterskörning (användaren bad uttryckligen om det).
+
+    Returnerar webhook_sender.confirm_and_publish:s status. 'NOT_FOUND' är INTE ett fel - det
+    betyder bara att ingen SUGGESTED-rad matchade (t.ex. redan bekräftad, eller ett förfalskat
+    anrop mot ett påhittat match_id/market/selection) - inget spel skapas då, se db_manager.
+    confirm_suggested_match. Kräver webhook_url (annars publiceras spelet aldrig till Sheets)."""
+    if not webhook_url:
+        log.warning("process-taken: GOOGLE_SHEETS_WEBHOOK_URL saknas - kan inte publicera %s/%s/%s.",
+                   match_id, market, selection)
+        return "POST_FAILED"
+    status = confirm_and_publish(match_id, market, selection, sport, db, webhook_url, secret=webhook_secret)
+    log.info("process-taken: %s/%s/%s -> %s", match_id, market, selection, status)
+    if status == "PUBLISHED" and telegram_token and telegram_chat_id:
+        row = db.get_match(match_id, market, selection)
+        if row is not None:
+            from src.notifications.telegram_sender import send_confirmation
+            send_confirmation(telegram_token, telegram_chat_id, row["match_name"], row["selection"], row["stake_sek"])
+    return status
+
+
 def _player_inputs_from_db_row(row: dict) -> TennisPlayerInputs:
     return TennisPlayerInputs(
         spw_pct=row.get("spw_pct"), rpw_pct=row.get("rpw_pct"), overall_win_pct=row.get("overall_win_pct"),
@@ -178,9 +232,10 @@ def _relevant_injury_facts(facts: list, *names: str) -> list:
 
 
 def mode_live_tennis(
-    db: DatabaseManager, bankroll_sek: float, webhook_url: Optional[str],
+    db: DatabaseManager, bankroll_sek: float, telegram_token: Optional[str] = None,
+    telegram_chat_id: Optional[str] = None,
     surface_resolver: Optional[SurfaceResolver] = None, live_tennis_api_key: Optional[str] = None,
-    now: Optional[datetime] = None, webhook_secret: Optional[str] = None,
+    now: Optional[datetime] = None,
 ) -> dict[str, int]:
     """Live-analys för tennis. Returnerar räknare (analyzed/skipped_*) för rapportering/tester.
 
@@ -191,11 +246,14 @@ def mode_live_tennis(
 
     Odds: Kambis öppna flöde (Paf/Svenska Spel/ATG - se src/data_fetchers/kambi_odds.py), inte
     The Odds API (innehåller ingen av de tre bolagen användaren faktiskt spelar hos, verifierat).
+
+    PASS-beslut skickas INTE längre direkt till Sheets - se webhook_sender.suggest_bet (FAS:
+    "Ta spelet"). `telegram_token`/`telegram_chat_id` styr om ett Telegram-förslag skickas.
     """
     now = now or datetime.now(timezone.utc)
     surface_resolver = surface_resolver or db_surface_resolver(db)
     counts = {"analyzed": 0, "skipped_unresolved_player": 0, "skipped_unknown_surface": 0,
-             "skipped_no_odds": 0, "sent": 0}
+             "skipped_no_odds": 0, "suggested": 0}
     injury_facts = classify_news_items(aggregate_news())
 
     for tour in ("atp", "wta"):
@@ -271,10 +329,10 @@ def mode_live_tennis(
                     injury_facts=_relevant_injury_facts(injury_facts, name_a, name_b),
                 )
                 counts["analyzed"] += 1
-                if decision.stealth_status == "PASS" and webhook_url:
-                    status = send_approved_bet(decision, webhook_url, db, secret=webhook_secret)
-                    if status == "SENT":
-                        counts["sent"] += 1
+                if decision.stealth_status == "PASS":
+                    status = suggest_bet(decision, db, telegram_token=telegram_token, telegram_chat_id=telegram_chat_id)
+                    if status == "SUGGESTED":
+                        counts["suggested"] += 1
             except Exception:
                 # En enskild matchs oväntade fel (t.ex. ett ofullständigt API-svar) ska aldrig
                 # stoppa resten av körningen - logga och fortsätt med nästa match.
@@ -309,16 +367,18 @@ def _played_day_before(games: list, game_day: int) -> bool:
 
 
 def mode_live_nba(
-    db: DatabaseManager, bankroll_sek: float, webhook_url: Optional[str],
-    stat_api_key: Optional[str], now: Optional[datetime] = None, webhook_secret: Optional[str] = None,
+    db: DatabaseManager, bankroll_sek: float, stat_api_key: Optional[str],
+    telegram_token: Optional[str] = None, telegram_chat_id: Optional[str] = None,
+    now: Optional[datetime] = None,
 ) -> dict[str, int]:
     """Live-analys för NBA. Se main.py:s moduldocstring för den kvarstående, medvetna förenklingen
     (ingen kvantitativ spelartillgänglighets-justering än - bara kvalitativa riskflaggor).
 
-    Odds: Kambis öppna flöde (Paf/Svenska Spel/ATG), inte The Odds API - se mode_live_tennis."""
+    Odds: Kambis öppna flöde (Paf/Svenska Spel/ATG), inte The Odds API - se mode_live_tennis.
+    PASS-beslut föreslås via Telegram, skickas inte direkt till Sheets - se mode_live_tennis."""
     now = now or datetime.now(timezone.utc)
     counts = {"analyzed": 0, "skipped_unresolved_team": 0, "skipped_no_stats": 0,
-             "skipped_no_odds": 0, "sent": 0}
+             "skipped_no_odds": 0, "suggested": 0}
     if not stat_api_key:
         log.warning("live (NBA): STAT_API_KEY saknas - NBA-analys hoppas över helt.")
         return counts
@@ -410,10 +470,10 @@ def mode_live_nba(
                                     if result.blowout_risk else None),
             )
             counts["analyzed"] += 1
-            if decision.stealth_status == "PASS" and webhook_url:
-                status = send_approved_bet(decision, webhook_url, db, secret=webhook_secret)
-                if status == "SENT":
-                    counts["sent"] += 1
+            if decision.stealth_status == "PASS":
+                status = suggest_bet(decision, db, telegram_token=telegram_token, telegram_chat_id=telegram_chat_id)
+                if status == "SUGGESTED":
+                    counts["suggested"] += 1
         except Exception:
             log.exception("live (NBA): oväntat fel vid analys av match %s (%s) - hoppar över.",
                          match.event_id, match.name)
@@ -424,7 +484,7 @@ def mode_live_nba(
 def main() -> None:
     load_dotenv()
     parser = argparse.ArgumentParser(description="BettMoto - kvantitativ sportbettingmotor")
-    parser.add_argument("--mode", choices=["live", "grade", "update-db"], required=True)
+    parser.add_argument("--mode", choices=["live", "grade", "update-db", "process-taken", "build-site"], required=True)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -434,6 +494,8 @@ def main() -> None:
     webhook_secret = os.environ.get("WEBHOOK_SHARED_SECRET") or None
     live_tennis_api_key = os.environ.get("LIVE_TENNIS_API") or None
     stat_api_key = os.environ.get("STAT_API_KEY") or None
+    telegram_token = os.environ.get("TELEGRAM_BOT_TOKEN") or None
+    telegram_chat_id = os.environ.get("TELEGRAM_CHAT_ID") or None
 
     if webhook_url and not webhook_secret:
         log.warning("GOOGLE_SHEETS_WEBHOOK_URL är satt men WEBHOOK_SHARED_SECRET saknas - Apps "
@@ -443,13 +505,29 @@ def main() -> None:
         mode_update_db(db, stat_api_key=stat_api_key)
     elif args.mode == "grade":
         mode_grade(db, webhook_url, webhook_secret=webhook_secret)
+    elif args.mode == "process-taken":
+        # Fyllda av .github/workflows/bet-taken.yml från repository_dispatch:s client_payload -
+        # inte vanliga driftsinställningar, så egna miljövariabler (inte argparse-flaggor):
+        # kommandot körs bara maskinellt, aldrig av användaren för hand.
+        sport = os.environ.get("TAKE_SPORT")
+        match_id = os.environ.get("TAKE_MATCH_ID")
+        market = os.environ.get("TAKE_MARKET")
+        selection = os.environ.get("TAKE_SELECTION")
+        if not all([sport, match_id, market, selection]):
+            log.error("process-taken: TAKE_SPORT/TAKE_MATCH_ID/TAKE_MARKET/TAKE_SELECTION måste alla vara satta.")
+            return
+        mode_process_taken(db, sport, match_id, market, selection, webhook_url,
+                           webhook_secret=webhook_secret, telegram_token=telegram_token,
+                           telegram_chat_id=telegram_chat_id)
     elif args.mode == "live":
-        tennis_counts = mode_live_tennis(db, bankroll_sek, webhook_url,
-                                         live_tennis_api_key=live_tennis_api_key, webhook_secret=webhook_secret)
+        tennis_counts = mode_live_tennis(db, bankroll_sek, telegram_token=telegram_token,
+                                         telegram_chat_id=telegram_chat_id, live_tennis_api_key=live_tennis_api_key)
         log.info("live (tennis): %s", tennis_counts)
-        nba_counts = mode_live_nba(db, bankroll_sek, webhook_url, stat_api_key=stat_api_key,
-                                   webhook_secret=webhook_secret)
+        nba_counts = mode_live_nba(db, bankroll_sek, stat_api_key=stat_api_key,
+                                   telegram_token=telegram_token, telegram_chat_id=telegram_chat_id)
         log.info("live (NBA): %s", nba_counts)
+    elif args.mode == "build-site":
+        mode_build_site(db, webhook_url=webhook_url, take_secret=os.environ.get("TAKE_SECRET") or None)
 
 
 if __name__ == "__main__":

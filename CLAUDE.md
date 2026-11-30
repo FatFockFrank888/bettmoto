@@ -136,6 +136,28 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   2026-11-30 - en ny bot (inte återanvänd från propsbot/nhl-propsbot, som använder ntfy, inte
   Telegram). Själva push-logiken (vad som skickas, när) är INTE byggd än - bara kopplingen.
 
+## 8. "TA SPELET" (2026-11-30)
+- Ett PASS-beslut skickas INTE längre direkt till Sheets. Det lagras lokalt som
+  status='SUGGESTED' och pushas som ett FÖRSLAG via Telegram (ny "✅ Ta spelet"-knapp,
+  `src/notifications/telegram_sender.py`) och visas likadant på sajten.
+- Knapptryck (sajt ELLER Telegram) → Apps Script (`Code.gs`, nu ett relä för BÅDA källorna) →
+  GitHubs `repository_dispatch` → en OMEDELBAR GitHub Actions-körning
+  (`.github/workflows/bet-taken.yml`, `--mode process-taken`) bekräftar lokalt (SUGGESTED ->
+  PENDING) och publicerar FÖRST DÅ till Sheets, med de odds/edge/key_factors som gällde när
+  förslaget skapades (sparade i nya kolumner `key_factors_json`/`risk_flags_json`).
+  Användaren bad uttryckligen om "nästan direkt", inte nästa schemalagda 30-minanderskörning.
+- Sajtens knapp skyddas av en EGEN, begränsad hemlighet (`TAKE_SECRET`, inte
+  `WEBHOOK_SHARED_SECRET`) - sajten är publik (GitHub Pages), så dess JS-källkod kan läsas av
+  vem som helst. Ett läckt `TAKE_SECRET` kan bara bekräfta ett spel som redan var ett RIKTIGT
+  SUGGESTED-förslag (`db_manager.confirm_suggested_match` är ett no-op annars) - aldrig skapa
+  ett påhittat spel.
+- Apps Script behöver nu även: en GitHub Personal Access Token (Script Properties, `GITHUB_PAT`
+  - ALDRIG i själva `Code.gs`-koden) för att trigga `repository_dispatch`, samt Telegrams
+  `setWebhook` pekad på samma Apps Script-URL (se SETUP.md). Nya GitHub Secrets:
+  `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TAKE_SECRET`.
+- GitHub Pages är påslaget (källa: GitHub Actions) - sajten publiceras av både
+  `live-and-grade.yml` och `bet-taken.yml` efter varje körning.
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.

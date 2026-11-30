@@ -8,14 +8,22 @@ on:
     - cron: "7,37 * * * *"
   workflow_dispatch: {}
 
-# Förhindrar att två körningar (eller denna + update-db) skriver till databas-cachen samtidigt.
+# Förhindrar att två körningar (eller denna + update-db + bet-taken) skriver till databas-cachen
+# samtidigt.
 concurrency:
   group: bettmoto-run
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
 jobs:
   run:
     runs-on: ubuntu-latest
+    environment:
+      name: github-pages
     steps:
       - uses: actions/checkout@v4
 
@@ -39,10 +47,10 @@ jobs:
       - name: Kör live-analys (tennis + NBA)
         env:
           BANKROLL_SEK: ${{ secrets.BANKROLL_SEK }}
-          GOOGLE_SHEETS_WEBHOOK_URL: ${{ secrets.GOOGLE_SHEETS_WEBHOOK_URL }}
-          WEBHOOK_SHARED_SECRET: ${{ secrets.WEBHOOK_SHARED_SECRET }}
           LIVE_TENNIS_API: ${{ secrets.LIVE_TENNIS_API }}
           STAT_API_KEY: ${{ secrets.STAT_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python main.py --mode live
 
       - name: Gradera avgjorda spel
@@ -59,3 +67,15 @@ jobs:
         with:
           path: data/betting_engine.db
           key: bettmoto-db-${{ github.run_id }}
+
+      - name: Bygg sajten (livescore + öppna spel)
+        env:
+          GOOGLE_SHEETS_WEBHOOK_URL: ${{ secrets.GOOGLE_SHEETS_WEBHOOK_URL }}
+          TAKE_SECRET: ${{ secrets.TAKE_SECRET }}
+        run: python main.py --mode build-site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - uses: actions/deploy-pages@v4

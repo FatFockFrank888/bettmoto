@@ -1,0 +1,72 @@
+name: Spel taget - bearbeta direkt
+
+# FAS: interface/overlay, "Ta spelet". Triggas OMEDELBART av Apps Script (Code.gs) via GitHubs
+# repository_dispatch när knappen trycks (sajten ELLER Telegram) - inte på nästa schemalagda
+# 30-minanderskörning. client_payload (sport/match_id/market/selection) skickas vidare som
+# miljövariabler till main.py --mode process-taken.
+on:
+  repository_dispatch:
+    types: [bet_taken]
+
+concurrency:
+  group: bettmoto-run
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Installera beroenden
+        run: pip install -r requirements.txt
+
+      - name: Återställ databas från cache
+        uses: actions/cache/restore@v4
+        with:
+          path: data/betting_engine.db
+          key: bettmoto-db-${{ github.run_id }}
+          restore-keys: |
+            bettmoto-db-
+
+      - name: Bekräfta och publicera spelet
+        env:
+          GOOGLE_SHEETS_WEBHOOK_URL: ${{ secrets.GOOGLE_SHEETS_WEBHOOK_URL }}
+          WEBHOOK_SHARED_SECRET: ${{ secrets.WEBHOOK_SHARED_SECRET }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TAKE_SPORT: ${{ github.event.client_payload.sport }}
+          TAKE_MATCH_ID: ${{ github.event.client_payload.match_id }}
+          TAKE_MARKET: ${{ github.event.client_payload.market }}
+          TAKE_SELECTION: ${{ github.event.client_payload.selection }}
+        run: python main.py --mode process-taken
+
+      - name: Spara databas till cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data/betting_engine.db
+          key: bettmoto-db-${{ github.run_id }}
+
+      - name: Bygg sajten (visa det bekräftade spelet direkt)
+        env:
+          GOOGLE_SHEETS_WEBHOOK_URL: ${{ secrets.GOOGLE_SHEETS_WEBHOOK_URL }}
+          TAKE_SECRET: ${{ secrets.TAKE_SECRET }}
+        run: python main.py --mode build-site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - uses: actions/deploy-pages@v4

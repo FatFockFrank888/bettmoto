@@ -98,6 +98,17 @@ _TENNIS_PLAYERS_MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("last_match_total_games", "INTEGER"),
 )
 
+# Tillagda för "Ta spelet"-flödet (FAS: interface/overlay) - ett PASS-beslut lagras nu först som
+# status='SUGGESTED' (väntar på att användaren bekräftar, via sajten eller Telegram) och skickas
+# INTE till Google Sheets förrän det bekräftats (confirm_suggested_match). key_factors/risk_flags
+# måste sparas HÄR (inte bara skickas till webhooken som tidigare) eftersom bekräftelsen sker i en
+# SENARE, separat process (--mode process-taken, triggad av GitHub repository_dispatch) som inte
+# har tillgång till det ursprungliga DecisionResult-objektet.
+_ANALYZED_MATCHES_MIGRATIONS: tuple[tuple[str, str], ...] = (
+    ("key_factors_json", "TEXT"),
+    ("risk_flags_json", "TEXT"),
+)
+
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -130,6 +141,10 @@ class DatabaseManager:
             for col, sql_type in _TENNIS_PLAYERS_MIGRATIONS:
                 if col not in existing:
                     conn.execute(f"ALTER TABLE tennis_players ADD COLUMN {col} {sql_type}")
+            existing_am = {row[1] for row in conn.execute("PRAGMA table_info(analyzed_matches)")}
+            for col, sql_type in _ANALYZED_MATCHES_MIGRATIONS:
+                if col not in existing_am:
+                    conn.execute(f"ALTER TABLE analyzed_matches ADD COLUMN {col} {sql_type}")
 
     # ---------------------------------------------------------------- tennis
     def upsert_tennis_players(self, rows: Sequence[Mapping[str, Any]]) -> int:
@@ -241,15 +256,40 @@ class DatabaseManager:
         edge_pct: float,
         stake_sek: float,
         status: str = "PENDING",
+        key_factors: Optional[list[str]] = None,
+        risk_flags: Optional[list[str]] = None,
     ) -> bool:
         """Returnerar True om raden skapades, False om (match_id, market, selection) redan fanns."""
         with self.connect() as conn:
             cur = conn.execute(
                 "INSERT OR IGNORE INTO analyzed_matches (match_id, sport, match_name, market, selection, odds, "
-                "no_vig_prob, model_prob, edge_pct, stake_sek, status, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "no_vig_prob, model_prob, edge_pct, stake_sek, status, created_at, key_factors_json, risk_flags_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (match_id, sport, match_name, market, selection, odds, no_vig_prob, model_prob,
-                 edge_pct, stake_sek, status, utc_now_iso()),
+                 edge_pct, stake_sek, status, utc_now_iso(),
+                 json.dumps(key_factors or []), json.dumps(risk_flags or [])),
+            )
+            return cur.rowcount == 1
+
+    def get_match(self, match_id: str, market: str, selection: str) -> Optional[dict[str, Any]]:
+        with self.connect() as conn:
+            cur = conn.execute(
+                "SELECT * FROM analyzed_matches WHERE match_id = ? AND market = ? AND selection = ?",
+                (match_id, market, selection),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+    def confirm_suggested_match(self, match_id: str, market: str, selection: str) -> bool:
+        """SUGGESTED -> PENDING ("Ta spelet" bekräftad, se FAS: interface/overlay). Returnerar
+        False utan att ändra något om raden inte finns ELLER inte längre är SUGGESTED (t.ex.
+        redan bekräftad tidigare, eller aldrig ett riktigt förslag) - gör det omöjligt att
+        "ta" ett spel som inte bottens eget PASS-beslut faktiskt föreslog."""
+        with self.connect() as conn:
+            cur = conn.execute(
+                "UPDATE analyzed_matches SET status = 'PENDING' "
+                "WHERE match_id = ? AND market = ? AND selection = ? AND status = 'SUGGESTED'",
+                (match_id, market, selection),
             )
             return cur.rowcount == 1
 
@@ -267,4 +307,17 @@ class DatabaseManager:
     def get_matches_by_status(self, status: str) -> list[dict[str, Any]]:
         with self.connect() as conn:
             cur = conn.execute("SELECT * FROM analyzed_matches WHERE status = ? ORDER BY created_at", (status,))
+            return [dict(r) for r in cur.fetchall()]
+
+    def get_recent_analyzed_matches(self, sport: Optional[str] = None, limit: int = 200) -> list[dict[str, Any]]:
+        """Nyast-först, oavsett status (PENDING/WON/LOST/VOID) - för gränssnittets livescore+
+        öppna-spel-vy (FAS: interface/overlay), inte för gradering (den har get_matches_by_status)."""
+        with self.connect() as conn:
+            if sport:
+                cur = conn.execute(
+                    "SELECT * FROM analyzed_matches WHERE sport = ? ORDER BY created_at DESC LIMIT ?",
+                    (sport, limit),
+                )
+            else:
+                cur = conn.execute("SELECT * FROM analyzed_matches ORDER BY created_at DESC LIMIT ?", (limit,))
             return [dict(r) for r in cur.fetchall()]
