@@ -824,7 +824,9 @@ def main() -> None:
     telegram_token = os.environ.get("TELEGRAM_BOT_TOKEN") or None
     telegram_chat_id = os.environ.get("TELEGRAM_CHAT_ID") or None
 
-    if webhook_url and not webhook_secret:
+    if webhook_url and not webhook_secret and args.mode in ("grade", "process-taken", "poll-telegram"):
+        # Bara lägen som faktiskt POSTar till Apps Script - build-site får URL:en enbart för sajtens
+        # "Ta spelet"-knapp och har medvetet inte den delade hemligheten.
         log.warning("GOOGLE_SHEETS_WEBHOOK_URL är satt men WEBHOOK_SHARED_SECRET saknas - Apps "
                    "Script-sidan (FAS 6) avvisar då alla webhook-anrop (401/forbidden).")
 
