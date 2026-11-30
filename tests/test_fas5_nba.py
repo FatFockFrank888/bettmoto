@@ -9,6 +9,7 @@ import pytest
 
 import main as app
 import src.agents.bet_selector as bsel
+import src.data_fetchers.espn_fetcher as ef_mod
 from src.agents.decision_engine import DecisionResult
 from src.data_fetchers import stat_api_nba as stat_nba
 from src.data_fetchers.espn_fetcher import UpcomingMatch
@@ -18,6 +19,17 @@ NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
 
 
 # =============================================================== stat_api_nba
+@pytest.fixture(autouse=True)
+def _offline_nba_injuries(monkeypatch):
+    """NBA-livetesterna får aldrig nå ESPN:s riktiga skadelista/gamelogs. En irrelevant skadepost
+    (annat lag) gör listan icke-tom, så analysen körs men utan justering."""
+    monkeypatch.setattr(app.ef, "fetch_nba_injuries", lambda: [ef_mod.NbaInjuryReport(
+        team_name="Utah Jazz", player_id="999", player_name="Ingen Relevans", status="Out",
+        short_comment="", long_comment="", return_date=None, date=None)])
+    monkeypatch.setattr(app.ef, "fetch_nba_player_season_games", lambda pid: [])
+    monkeypatch.setattr(app.ef, "fetch_bbref_injuries", lambda: [])
+
+
 def _ml(side, p, price, market="h2h", line=None, main=True):
     """Kambi-utfall (etapp 3:s MarketLine) för live-testerna."""
     return app.kambi.MarketLine(market=market, side=side, line=line, true_prob=p, best_price=price,
@@ -288,7 +300,8 @@ def test_mode_live_nba_without_stat_api_key_skips_entirely(tmp_path, monkeypatch
     counts = app.mode_live_nba(db, bankroll_sek=10000,
                                stat_api_key=None, now=NOW)
     assert counts == {"analyzed": 0, "skipped_unresolved_team": 0, "skipped_no_stats": 0,
-                      "skipped_no_odds": 0, "suggested": 0, "shadow": 0, "lines_evaluated": 0}
+                      "skipped_no_odds": 0, "suggested": 0, "shadow": 0, "lines_evaluated": 0,
+                      "skipped_unquantified_injury": 0, "skipped_no_injury_data": 0}
 
 
 def test_mode_live_nba_without_league_averages_skips(tmp_path, monkeypatch):
@@ -298,7 +311,7 @@ def test_mode_live_nba_without_league_averages_skips(tmp_path, monkeypatch):
                                stat_api_key="KEY", now=NOW)
     assert counts == {"analyzed": 0, "skipped_unresolved_team": 0, "skipped_no_stats": 0,
                       "skipped_no_odds": 0, "suggested": 0, "shadow": 0,
-                      "lines_evaluated": 0}   # inget ligasnitt sparat -> hoppar över utan krasch
+                      "lines_evaluated": 0, "skipped_unquantified_injury": 0, "skipped_no_injury_data": 0}   # inget ligasnitt sparat -> hoppar över utan krasch
 
 
 def test_mode_live_nba_full_pipeline(tmp_path, monkeypatch):

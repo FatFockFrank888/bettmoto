@@ -38,8 +38,11 @@ RSS_FEEDS: dict[str, tuple[str, Optional[str]]] = {
     "cbssports_nba": ("https://www.cbssports.com/rss/headlines/nba", "/nba/"),
     "cbssports_tennis": ("https://www.cbssports.com/rss/headlines/tennis", "/tennis/"),
 }
+# Kontot heter @UnderdogNBA (rättat 2026-11-30, användaren pekade ut x.com/UnderdogNBA - tidigare
+# stod "Underdog__NBA" här, ett konto som inte finns). Verifierat live: site:x.com+UnderdogNBA ger
+# 100 riktiga inlägg (spelarrader, skadebesked) via Google News - x.com själv kräver inloggning.
 GOOGLE_NEWS_X_BRIDGE = (
-    "https://news.google.com/rss/search?q=site:x.com+ShamsCharania+OR+Underdog__NBA"
+    "https://news.google.com/rss/search?q=site:x.com+ShamsCharania+OR+UnderdogNBA"
     "+OR+josemorgado+OR+BenRothenberg+when:1d"
 )
 

@@ -65,6 +65,10 @@ class NbaModelResult:
     blowout_risk: bool
     h2h_win_prob_home: float
     redistributed_usage_notes: list[str] = field(default_factory=list)
+    # Standardavvikelser för just den här matchen: bas (11.5 / 13.5) plus osäkerheten i en
+    # skattad skadejustering (nba_injuries.py) - en osäker justering ger en bredare fördelning.
+    margin_sd: float = MARGIN_SD
+    total_sd: float = TOTAL_SD
 
 
 # --------------------------------------------------------------- hjälp
@@ -113,25 +117,25 @@ def availability_adjustment(players: list[NbaPlayerAvailability], team_label: st
 
 
 # ------------------------------------------------------- sannolikheter
-def spread_cover_probability(margin: float, line: float) -> float:
+def spread_cover_probability(margin: float, line: float, sd: float = MARGIN_SD) -> float:
     """P(hemmalaget täcker spreaden). line i bookmaker-konvention (som The Odds API):
     line = -5.5 betyder hemmalaget favorit med 5.5 och täcker om faktisk marginal > 5.5.
     Täckning <=> margin_faktisk + line > 0  =>  P = Phi((margin + line) / 11.5).
     (Avvikelse från specens skrivning "(margin - line)", som motsäger dess egen konvention.)
     """
-    return float(norm.cdf((margin + line) / MARGIN_SD))
+    return float(norm.cdf((margin + line) / sd))
 
 
-def over_probability(exp_total_points: float, total_line: float) -> float:
+def over_probability(exp_total_points: float, total_line: float, sd: float = TOTAL_SD) -> float:
     """P(över totalslinjen) = Phi((exp_total_points - total_line) / 13.5)."""
-    return float(norm.cdf((exp_total_points - total_line) / TOTAL_SD))
+    return float(norm.cdf((exp_total_points - total_line) / sd))
 
 
 def _is_integer_line(line: float) -> bool:
     return abs(line - round(line)) < 1e-9
 
 
-def side_spread_probs(side_margin: float, line: float) -> tuple[float, float]:
+def side_spread_probs(side_margin: float, line: float, sd: float = MARGIN_SD) -> tuple[float, float]:
     """(P(vinst), P(push)) för ETT LAG med handikapp `line` (bookmaker-konvention: laget täcker om
     sin egen faktiska marginal + line > 0). `side_margin` = förväntad marginal SETT FRÅN DET LAGET
     (hemmalag: margin; bortalag: -margin - normalfördelningen är symmetrisk, så samma formel gäller).
@@ -144,23 +148,24 @@ def side_spread_probs(side_margin: float, line: float) -> tuple[float, float]:
         vinst och edgen blivit för hög på just heltalslinjer."""
     if _is_integer_line(line):
         k = -line
-        upper = float(norm.cdf((k + 0.5 - side_margin) / MARGIN_SD))
-        lower = float(norm.cdf((k - 0.5 - side_margin) / MARGIN_SD))
+        upper = float(norm.cdf((k + 0.5 - side_margin) / sd))
+        lower = float(norm.cdf((k - 0.5 - side_margin) / sd))
         return 1.0 - upper, upper - lower
-    return spread_cover_probability(side_margin, line), 0.0
+    return spread_cover_probability(side_margin, line, sd), 0.0
 
 
-def total_probs(exp_total_points: float, line: float, side: Literal["over", "under"]) -> tuple[float, float]:
+def total_probs(exp_total_points: float, line: float, side: Literal["over", "under"],
+                sd: float = TOTAL_SD) -> tuple[float, float]:
     """(P(vinst), P(push)) för över/under på totalpoäng. Halvpoängslinje -> exakt
     over_probability / 1 - over_probability; heltalslinje -> kontinuitetskorrigerad push
     P(line - 0.5 < X < line + 0.5) (samma resonemang som side_spread_probs)."""
     if side not in ("over", "under"):
         raise ValueError(f"side måste vara 'over' eller 'under', fick {side!r}.")
     if _is_integer_line(line):
-        upper = float(norm.cdf((line + 0.5 - exp_total_points) / TOTAL_SD))
-        lower = float(norm.cdf((line - 0.5 - exp_total_points) / TOTAL_SD))
+        upper = float(norm.cdf((line + 0.5 - exp_total_points) / sd))
+        lower = float(norm.cdf((line - 0.5 - exp_total_points) / sd))
         return (1.0 - upper, upper - lower) if side == "over" else (lower, upper - lower)
-    p_over = over_probability(exp_total_points, line)
+    p_over = over_probability(exp_total_points, line, sd)
     return (p_over, 0.0) if side == "over" else (1.0 - p_over, 0.0)
 
 
@@ -173,6 +178,8 @@ def predict_nba_game(
     venue_city: str,
     league_avg_pace: float,
     league_avg_ortg: float,
+    extra_margin_var: float = 0.0,
+    extra_total_var: float = 0.0,
 ) -> NbaModelResult:
     """exp_pace = pace_h * pace_a / league_avg_pace; exp_ortg_h = ortg_h + (drtg_a - league_avg_ortg);
     exp_points = exp_ortg * exp_pace / 100. Marginal justeras för frånvaro, hemmaplan, B2B och
@@ -214,10 +221,16 @@ def predict_nba_game(
     if blowout:
         exp_total -= BLOWOUT_TOTAL_REDUCTION
 
+    if extra_margin_var < 0 or extra_total_var < 0:
+        raise ValueError("extra_margin_var/extra_total_var får inte vara negativa.")
+    margin_sd = math.sqrt(MARGIN_SD ** 2 + extra_margin_var)
+    total_sd = math.sqrt(TOTAL_SD ** 2 + extra_total_var)
     return NbaModelResult(
         margin=margin,
         exp_total_points=exp_total,
         blowout_risk=blowout,
-        h2h_win_prob_home=float(norm.cdf(margin / MARGIN_SD)),
+        h2h_win_prob_home=float(norm.cdf(margin / margin_sd)),
         redistributed_usage_notes=home_notes + away_notes,
+        margin_sd=margin_sd,
+        total_sd=total_sd,
     )

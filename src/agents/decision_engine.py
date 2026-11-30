@@ -109,6 +109,7 @@ def evaluate_bet(
     start_time: Optional[str] = None,
     is_main_line: bool = True,
     analysis: Optional[dict] = None,
+    extra_risk_flags: Optional[list[str]] = None,
 ) -> DecisionResult:
     """Väger modellens sannolikhet (Fas 3) mot marknadens deviggade pris (Fas 4) via stealth-Kelly
     (math_utils), lägger på kvalitativa riskflaggor från redan klassificerade skadefakta (Fas 4),
@@ -132,6 +133,7 @@ def evaluate_bet(
         raise ValueError(f"p_push måste vara i [0, 1), fick {p_push}.")
     kelly = calculate_stealth_kelly(model_prob, best_price, bankroll_sek)
     risk_flags = _build_risk_flags(kelly["status"], kelly["edge_pct"], injury_facts or [], sport_fatigue_note)
+    risk_flags.extend(extra_risk_flags or [])
     if p_push > 0.0:
         risk_flags.append(f"Heltalslinje: {p_push * 100:.1f} % risk för push (insatsen tillbaka).")
     min_odds = round((1.0 + EDGE_LOW) / model_prob, 2) if model_prob > 0 else None

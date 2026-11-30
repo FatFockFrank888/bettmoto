@@ -79,6 +79,7 @@ class MatchContext:
     injury_facts: list[InjuryFact] = field(default_factory=list)
     sport_fatigue_note: Optional[str] = None
     analysis_for: Optional[Callable[[MarketLine], dict]] = None   # bygger analysvyns underlag
+    extra_risk_flags: list[str] = field(default_factory=list)     # t.ex. NBA-skadejusteringens noter
 
 
 def evaluate_lines(lines: list[MarketLine], prob_fn: ProbFn, ctx: MatchContext) -> list[DecisionResult]:
@@ -101,7 +102,7 @@ def evaluate_lines(lines: list[MarketLine], prob_fn: ProbFn, ctx: MatchContext) 
             bankroll_sek=ctx.bankroll_sek, key_diagnostics=ctx.key_diagnostics.get(ln.market, {}),
             injury_facts=ctx.injury_facts, sport_fatigue_note=ctx.sport_fatigue_note,
             line=ln.line, pick=pick, bookmaker=ln.best_bookmaker, p_push=p_push, start_time=ctx.start_time,
-            is_main_line=ln.is_main_line,
+            is_main_line=ln.is_main_line, extra_risk_flags=ctx.extra_risk_flags,
             analysis=(ctx.analysis_for(ln) if ctx.analysis_for else {}) | {
                 "prices": [{"bookmaker": bm, "odds": price} for bm, price in ln.prices],
                 "n_bookmakers": ln.n_bookmakers,

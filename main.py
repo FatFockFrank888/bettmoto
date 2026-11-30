@@ -114,6 +114,9 @@ from src.data_fetchers.tennis_biometrics_loader import run_update as update_tenn
 from src.database.db_manager import DatabaseManager
 from src.grader import grade_pending_bets
 from src.models.nba_model import NbaTeamInputs, predict_nba_game, side_spread_probs, team_pace, total_probs
+from src.models.nba_injuries import (
+    InjuredPlayer, SampleGame, TeamInjuryAdjustment, estimate_team_adjustment, split_by_availability,
+)
 from src.models.tennis_lines import build_tennis_line_model
 from src.models.tennis_model import TennisPlayerInputs, predict_tennis_match
 from src.sheets_sync.webhook_sender import confirm_and_publish, record_shadow, suggest_bet
@@ -478,8 +481,8 @@ def _nba_prob_fn(result) -> ProbFn:
             p_home = result.h2h_win_prob_home
             return (p_home if ln.side == "a" else 1.0 - p_home), 0.0
         if ln.market == "spreads":
-            return side_spread_probs(side_margin, ln.line)
-        return total_probs(result.exp_total_points, ln.line, ln.side)
+            return side_spread_probs(side_margin, ln.line, result.margin_sd)
+        return total_probs(result.exp_total_points, ln.line, ln.side, result.total_sd)
     return prob
 
 
@@ -499,20 +502,107 @@ def _nba_analysis_fn(names: dict[str, str], games: dict[str, list], logos: dict[
     return build
 
 
+def merge_injury_sources(espn_reports: list, bbref_reports: list) -> tuple[dict, dict]:
+    """(injuries_by_team, bbref_only). ESPN är primär (har id + återkomstdatum). Basketball-Reference:
+      * finns ESPN-listan: spelare som BARA BBRef har blir riskflaggor i bbref_only[lag] (ingen
+        kvantifiering - utan återkomstdatum vet vi inte om ett "Out" för en tidigare match gäller nu);
+      * saknas ESPN-listan helt: BBRef ersätter den (espn_id slås upp i truppen senare)."""
+    by_team: dict[str, list[InjuredPlayer]] = {}
+    for r in espn_reports:
+        abbr = resolve_nba_team(r.team_name)
+        if abbr and r.player_id:
+            by_team.setdefault(abbr, []).append(
+                InjuredPlayer(name=r.player_name, espn_id=r.player_id, status=r.status, return_date=r.return_date))
+    bbref_only: dict[str, list[str]] = {}
+    known = {(abbr, normalize_name(p.name)) for abbr, ps in by_team.items() for p in ps}
+    for r in bbref_reports:
+        abbr = resolve_nba_team(r.team_name)
+        if not abbr or (abbr, normalize_name(r.player_name)) in known:
+            continue
+        if espn_reports:
+            bbref_only.setdefault(abbr, []).append(f"{r.player_name} ({r.status} enligt Basketball-Reference, "
+                                                   "saknas i ESPN:s lista)")
+        else:
+            by_team.setdefault(abbr, []).append(
+                InjuredPlayer(name=r.player_name, espn_id="", status=r.status, return_date=None))
+    return by_team, bbref_only
+
+
+def _nba_team_injury_adjustment(
+    team_abbr: str, team_espn_id: Optional[str], team_id: int, games: list, season_id: int, stat_api_key: str,
+    stats_cache: dict, injuries_by_team: dict, player_games_cache: dict, start_time: datetime,
+) -> TeamInjuryAdjustment:
+    """Skadejustering för ETT lag (se src/models/nba_injuries.py). Urvalet är EXAKT samma
+    senaste-30-matcher som build_team_inputs räknade ORtg/DRtg på (ur samma stats_cache - inga
+    extra STAT-API-anrop). ESPN-gamelogen hämtas bara för lagets FRÅNVARANDE spelare, en gång per
+    spelare och körning."""
+    match_day = start_time.astimezone(_NBA_DAY_ZONE).date()
+    players = injuries_by_team.get(team_abbr, [])
+    if any(not p.espn_id for p in players) and team_espn_id:
+        # Poster från Basketball-Reference saknar ESPN-id - slå upp dem i lagets ESPN-trupp (namn).
+        if ("roster", team_espn_id) not in player_games_cache:
+            player_games_cache[("roster", team_espn_id)] = ef.fetch_nba_roster(str(team_espn_id))
+        ids = {normalize_name(r.full_name): r.player_id for r in player_games_cache[("roster", team_espn_id)]}
+        players = [p if p.espn_id else InjuredPlayer(name=p.name, espn_id=ids.get(normalize_name(p.name), ""),
+                                                     status=p.status, return_date=p.return_date) for p in players]
+    absent, questionable = split_by_availability(players, match_day)
+    day_of = {g.game_id: g.day for g in games}
+    rows = stat_nba.fetch_team_recent_advanced_stats(team_id, season_id, stat_api_key, games=games,
+                                                     stats_cache=stats_cache)
+    sample = [SampleGame(day=day_of[r.game_id], ortg=r.offensive_rating, drtg=r.defensive_rating)
+              for r in rows
+              if r.game_id in day_of and r.offensive_rating is not None and r.defensive_rating is not None]
+    played_days: dict[str, set[int]] = {}
+    avg_minutes: dict[str, float] = {}
+    fetch_failed: list[str] = []
+    for p in absent:
+        if p.espn_id and p.espn_id not in player_games_cache:
+            player_games_cache[p.espn_id] = ef.fetch_nba_player_season_games(p.espn_id)
+        if not p.espn_id:
+            fetch_failed.append(p.name)
+            continue
+        season_games = player_games_cache.get(p.espn_id)
+        if season_games is None or not team_espn_id:
+            fetch_failed.append(p.name)
+            continue
+        mine = [g for g in season_games if g.team_espn_id == str(team_espn_id)]
+        if mine:
+            played_days[p.espn_id] = {_nba_game_day(g.date) for g in mine}
+            avg_minutes[p.espn_id] = sum(g.minutes for g in mine) / len(mine)
+    adj = estimate_team_adjustment(sample, [p for p in absent if p.name not in fetch_failed],
+                                   played_days, avg_minutes)
+    # Ingen gamelog = vi vet inte om han är en rotationsspelare -> kan inte kvantifieras (gissas aldrig).
+    adj.unquantified.extend(f"{n} (ESPN-gamelog kunde inte hämtas)" for n in fetch_failed)
+    for q in questionable:
+        back = f", väntas tillbaka {q.return_date[:10]}" if q.return_date else ""
+        adj.questionable.append(f"{q.name} ({q.status}{back})")
+    return adj
+
+
+def _injury_flags(team_name: str, adj: TeamInjuryAdjustment) -> list[str]:
+    flags = [f"{team_name}: osäker - {q}" for q in adj.questionable]
+    flags += [f"{team_name}: skadejusterat - {q}" for q in adj.quantified]
+    return flags
+
+
 def mode_live_nba(
     db: DatabaseManager, bankroll_sek: float, stat_api_key: Optional[str],
     telegram_token: Optional[str] = None, telegram_chat_id: Optional[str] = None,
     now: Optional[datetime] = None,
 ) -> dict[str, int]:
-    """Live-analys för NBA. Se main.py:s moduldocstring för den kvarstående, medvetna förenklingen
-    (ingen kvantitativ spelartillgänglighets-justering än - bara kvalitativa riskflaggor).
+    """Live-analys för NBA. SKADOR (2026-11-30): ESPN:s skadelista kvantifieras per lag i
+    src/models/nba_injuries.py (lagets egna ratings med/utan spelaren i samma 30-matchersurval, bara
+    för den andel av urvalet han spelade) och förs in som justerad ORtg/DRtg + bredare osäkerhet.
+    En rotationsspelare som är borta men nästan aldrig missat en match går inte att skatta -> matchen
+    hoppas över (skipped_unquantified_injury), gissas aldrig.
 
     ETAPP 3: ALLA marknader/linjer hos Kambi (moneyline båda lagen, varje spread- och total-linje
     inkl. alt-linjer) bedöms; bet_selector väljer högst ett sid-spel och ett total-spel per match.
     a = hemmalaget, b = bortalaget (ESPN:s home/away - Kambis egen ordning används inte)."""
     now = now or datetime.now(timezone.utc)
     counts = {"analyzed": 0, "skipped_unresolved_team": 0, "skipped_no_stats": 0,
-             "skipped_no_odds": 0, "suggested": 0, "shadow": 0, "lines_evaluated": 0}
+             "skipped_no_odds": 0, "suggested": 0, "shadow": 0, "lines_evaluated": 0,
+             "skipped_unquantified_injury": 0, "skipped_no_injury_data": 0}
     if not stat_api_key:
         log.warning("live (NBA): STAT_API_KEY saknas - NBA-analys hoppas över helt.")
         return counts
@@ -537,7 +627,23 @@ def mode_live_nba(
         log.exception("live (NBA): fel vid hämtning av Kambi-odds - fortsätter utan odds.")
         kambi_matches = {}
 
-    injury_facts = classify_news_items(aggregate_news())
+    # ESPN:s skadelista (en gång per körning). Misslyckas hämtningen vet vi INTE vilka som är
+    # skadade -> ingen NBA-analys alls (att räkna med fulla trupper vore en gissning).
+    # Andra, oberoende källa: Basketball-Reference (verifierad live 2026-11-30). Lägger till spelare som
+    # ESPN saknar (som riskflagga - utan återkomstdatum vet vi inte om ett "Out" fortfarande gäller)
+    # och ERSÄTTER ESPN helt om ESPN:s lista inte går att hämta (då slås ESPN-id upp via lagets trupp).
+    injury_reports = ef.fetch_nba_injuries()
+    bbref_reports = ef.fetch_bbref_injuries()
+    if not injury_reports and not bbref_reports:
+        log.warning("live (NBA): varken ESPN:s eller Basketball-References skadelista kunde hämtas - "
+                    "NBA-analys hoppas över.")
+        counts["skipped_no_injury_data"] = len(upcoming)
+        return counts
+    if not injury_reports:
+        log.warning("live (NBA): ESPN:s skadelista saknas - använder Basketball-Reference (%d poster).",
+                    len(bbref_reports))
+    injuries_by_team, bbref_only = merge_injury_sources(injury_reports, bbref_reports)
+    player_games_cache: dict = {}
     # Delas mellan alla matcher/lag i denna körning: samma match (game_id) dyker annars upp i två
     # olika lags senaste-N-serier (t.ex. om de mötte varandra, eller om ett lag spelar flera
     # matcher i samma slate) och skulle annars hämtas från STAT-API på nytt varje gång.
@@ -571,15 +677,31 @@ def mode_live_nba(
             if home_raw is None or away_raw is None:
                 counts["skipped_no_stats"] += 1
                 continue
+            adj = {side: _nba_team_injury_adjustment(abbr, comp.get("id"), tid, g, season_id, stat_api_key,
+                                                     stats_cache, injuries_by_team, player_games_cache,
+                                                     match.start_time)
+                   for side, abbr, comp, tid, g in (("a", home_abbr, home, home_team_id, home_games),
+                                                    ("b", away_abbr, away, away_team_id, away_games))}
+            for side, abbr in (("a", home_abbr), ("b", away_abbr)):
+                adj[side].questionable.extend(bbref_only.get(abbr, []))
+            unquantified = adj["a"].unquantified + adj["b"].unquantified
+            if unquantified:
+                log.info("live (NBA): %s hoppas över - frånvaro som inte går att kvantifiera: %s",
+                         match.name, "; ".join(unquantified))
+                counts["skipped_unquantified_injury"] += 1
+                continue
             home_team = NbaTeamInputs(pace_last10=home_raw["pace_last10"], pace_season=home_raw["pace_season"],
-                                      ortg=home_raw["ortg"], drtg=home_raw["drtg"],
+                                      ortg=home_raw["ortg"] + adj["a"].d_ortg, drtg=home_raw["drtg"] + adj["a"].d_drtg,
                                       is_back_to_back=home_raw["is_back_to_back"])
             away_team = NbaTeamInputs(pace_last10=away_raw["pace_last10"], pace_season=away_raw["pace_season"],
-                                      ortg=away_raw["ortg"], drtg=away_raw["drtg"],
+                                      ortg=away_raw["ortg"] + adj["b"].d_ortg, drtg=away_raw["drtg"] + adj["b"].d_drtg,
                                       is_back_to_back=away_raw["is_back_to_back"])
-
+            pace_per100 = (team_pace(home_team) * team_pace(away_team)) / league_avg["avg_pace"] / 100.0
             result = predict_nba_game(home_team, away_team, [], [], match.venue_city or "",
-                                      league_avg["avg_pace"], league_avg["avg_ortg"])
+                                      league_avg["avg_pace"], league_avg["avg_ortg"],
+                                      extra_margin_var=(adj["a"].var_net + adj["b"].var_net) * pace_per100 ** 2,
+                                      extra_total_var=(adj["a"].var_sum + adj["b"].var_sum) * pace_per100 ** 2)
+            injury_margin = (adj["a"].d_net - adj["b"].d_net) * pace_per100
 
             lines = kambi.find_lines(kambi_matches, home["name"], away["name"], "nba", near_time=match.start_time)
             if not lines:
@@ -591,18 +713,19 @@ def mode_live_nba(
                      "b": nba_recent_games(away_games, away_team_id, id_to_abbr)}
             logos = {"a": ef.nba_logo_url(home.get("abbr")), "b": ef.nba_logo_url(away.get("abbr"))}
             margin_kf = KeyFactor("Förväntad marginal (hemma)", result.margin, " poäng")
+            injury_kf = KeyFactor("Skadejustering marginal (hemma)", injury_margin, " poäng")
             pace_kf = KeyFactor("Förväntad pace",
                                 (team_pace(home_team) * team_pace(away_team)) / league_avg["avg_pace"])
             ctx = MatchContext(
                 match_id=match.event_id, sport="nba", match_name=match.name, names=names,
                 start_time=match.start_time.isoformat(), bankroll_sek=bankroll_sek,
                 key_diagnostics={
-                    "h2h": {"margin": margin_kf, "pace": pace_kf},
-                    "spreads": {"margin": margin_kf, "pace": pace_kf},
+                    "h2h": {"margin": margin_kf, "injury": injury_kf, "pace": pace_kf},
+                    "spreads": {"margin": margin_kf, "injury": injury_kf, "pace": pace_kf},
                     "totals": {"total": KeyFactor("Förväntade poäng", result.exp_total_points, " poäng"),
-                               "pace": pace_kf},
+                               "pace": pace_kf, "injury": injury_kf},
                 },
-                injury_facts=_relevant_injury_facts(injury_facts, home["name"], away["name"]),
+                extra_risk_flags=_injury_flags(home["name"], adj["a"]) + _injury_flags(away["name"], adj["b"]),
                 sport_fatigue_note=("Blowout-risk flaggad - lugnare Q4 förväntas (totalen sänkt)."
                                     if result.blowout_risk else None),
                 analysis_for=_nba_analysis_fn(names, games, logos, result),

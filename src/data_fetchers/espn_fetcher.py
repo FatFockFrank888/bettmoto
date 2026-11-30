@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
 from src.data_fetchers.tennis_biometrics_loader import fetch_espn_results
@@ -380,6 +380,88 @@ def fetch_nba_player_recent_minutes(
             rows.append(NbaGamelogEntry(event_id=eid, date=when, minutes=minutes))
     rows.sort(key=lambda r: r.date, reverse=True)
     return rows[:n]
+
+
+BBREF_INJURIES_URL = "https://www.basketball-reference.com/friv/injuries.fcgi"
+_BBREF_ROW_RE = re.compile(r"<tr[^>]*>(.*?)</tr>", re.S)
+_BBREF_CELL_RE = re.compile(r'data-stat="([^"]+)"[^>]*>(.*?)</t[dh]>', re.S)
+_BBREF_STATUS_RE = re.compile(r"^\s*(Out|Day To Day|Day-To-Day|Questionable|Doubtful|Probable|Suspended)\b", re.I)
+
+
+def parse_bbref_injuries(html: str) -> list[NbaInjuryReport]:
+    """Basketball-Reference:s skadetabell (andra, oberoende källa - verifierad live 2026-11-30: 107
+    rader med data-stat="player"/"team_name"/"date_update"/"note", status först i anteckningen,
+    t.ex. "Out (Hip) - ..."). Saknar ESPN-id och återkomstdatum: player_id/return_date = None.
+    "Day To Day" normaliseras till ESPN:s "Day-To-Day"; rader utan känd status hoppas över."""
+    from html import unescape
+    out: list[NbaInjuryReport] = []
+    for row in _BBREF_ROW_RE.findall(html or ""):
+        cells = {k: unescape(re.sub(r"<[^>]+>", "", v)).strip() for k, v in _BBREF_CELL_RE.findall(row)}
+        name, team, note = cells.get("player"), cells.get("team_name"), cells.get("note", "")
+        m = _BBREF_STATUS_RE.match(note)
+        if not name or not team or name == "Player" or m is None:
+            continue
+        status = m.group(1).title()
+        status = {"Day To Day": "Day-To-Day", "Suspended": "Suspension"}.get(status, status)
+        when = None
+        try:
+            when = datetime.strptime(cells.get("date_update", ""), "%a, %b %d, %Y").replace(tzinfo=timezone.utc)
+        except ValueError:
+            pass
+        out.append(NbaInjuryReport(team_name=team, player_id=None, player_name=name, status=status,
+                                   short_comment=note[:200], long_comment=note, return_date=None, date=when))
+    return out
+
+
+def fetch_bbref_injuries(fetch_text=None) -> list[NbaInjuryReport]:
+    """Tom lista om sidan inte kan hämtas (ingen krasch)."""
+    from src.utils.net_utils import http_get_text
+    html = (fetch_text or http_get_text)(BBREF_INJURIES_URL)
+    return parse_bbref_injuries(html) if html else []
+
+
+@dataclass(frozen=True)
+class NbaPlayerGame:
+    date: datetime            # tz-medveten UTC (ESPN gameDate)
+    team_espn_id: str         # laget spelaren spelade FÖR i just den matchen (trejd mitt i säsongen)
+    minutes: float
+
+
+def fetch_nba_player_season_games(player_id: str, fetch: FetchJson = http_get_json) -> Optional[list[NbaPlayerGame]]:
+    """ALLA matcher spelaren spelat (minuter > 0) innevarande säsong, ur samma ESPN-gamelog som
+    fetch_nba_player_recent_minutes (verifierat live 2026-11-30: `events[eventId]` har gameDate och
+    `team.id`). None om gamelogen inte gick att hämta/tolka - skiljer "ingen data" från "spelade
+    inga matcher" (tom lista), så att anroparen aldrig tolkar ett nätverksfel som frånvaro."""
+    data = fetch(NBA_GAMELOG_URL.format(player_id=player_id))
+    if not isinstance(data, dict):
+        return None
+    if "names" not in data:
+        # Verifierat live 2026-11-30 (Thomas Sorber, Jayden Quaintance - rookies som ännu inte spelat):
+        # HTTP 200 men INGEN statistiktabell alls, bara filter-metadata = inga NBA-matcher i säsong.
+        return []
+    names = data.get("names") or []
+    if "minutes" not in names:
+        return None   # tabellen finns men utan minutkolumn = schemaändring -> okänt, inte "inga matcher"
+    min_idx = names.index("minutes")
+    meta_all = data.get("events") or {}
+    season_types = data.get("seasonTypes") or []
+    if not season_types:
+        return []
+    out: list[NbaPlayerGame] = []
+    for category in season_types[0].get("categories") or []:
+        for ev in category.get("events") or []:
+            meta = meta_all.get(str(ev.get("eventId"))) or {}
+            stats = ev.get("stats") or []
+            team_id = str((meta.get("team") or {}).get("id") or "")
+            try:
+                when = datetime.fromisoformat(str(meta["gameDate"]).replace("Z", "+00:00"))
+                minutes = float(stats[min_idx])
+            except (KeyError, IndexError, TypeError, ValueError):
+                continue
+            if when.tzinfo is None or not team_id or minutes <= 0:
+                continue
+            out.append(NbaPlayerGame(date=when, team_espn_id=team_id, minutes=minutes))
+    return out
 
 
 # -------------------------------------------------------------------- tennis
