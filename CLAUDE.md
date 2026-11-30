@@ -152,11 +152,21 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   SUGGESTED-förslag (`db_manager.confirm_suggested_match` är ett no-op annars) - aldrig skapa
   ett påhittat spel.
 - Apps Script behöver nu även: en GitHub Personal Access Token (Script Properties, `GITHUB_PAT`
-  - ALDRIG i själva `Code.gs`-koden) för att trigga `repository_dispatch`, samt Telegrams
-  `setWebhook` pekad på samma Apps Script-URL (se SETUP.md). Nya GitHub Secrets:
+  - ALDRIG i själva `Code.gs`-koden) för att trigga `repository_dispatch`. Nya GitHub Secrets:
   `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TAKE_SECRET`.
-- GitHub Pages är påslaget (källa: GitHub Actions) - sajten publiceras av både
-  `live-and-grade.yml` och `bet-taken.yml` efter varje körning.
+- GitHub Pages är påslaget (källa: GitHub Actions) - sajten publiceras av `live-and-grade.yml`,
+  `bet-taken.yml` OCH `poll-telegram.yml` efter varje körning. **VIKTIGT (lärdom)**: `deploy-pages`
+  måste köras i ett EGET jobb (`needs: <build-jobbet>`), inte i samma jobb som
+  `upload-pages-artifact` - i samma jobb gav det alltid "Found 0 artifact(s)" (verifierat live
+  2026-11-30 på tre olika körningar, inte en engångsmiss).
+- **Telegrams egen webhook fungerar INTE pålitligt mot Apps Script** (verifierat live 2026-11-30,
+  mot både en gammal och en helt färsk, korrekt deployad URL): `doPost(e)` svarar ALLTID med en
+  302-omdirigering, och Telegrams webhook-leverans följer inte omdirigeringar
+  (`getWebhookInfo` → "Wrong response from the webhook: 302 Found"). Löst med POLLING istället
+  (`poll-telegram.yml`, var 5:e minut, `src/notifications/telegram_sender.py:poll_callback_queries`,
+  offset sparat i ny `app_settings`-tabell) - Telegrams webhook är avstängd (`deleteWebhook`
+  körd). Sajtens "Ta spelet"-knapp (webbläsarens `fetch()`) påverkas INTE av detta och förblir
+  nästan direkt via `repository_dispatch` (`bet-taken.yml`) - bara Telegram-kanalen är polling.
 
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.

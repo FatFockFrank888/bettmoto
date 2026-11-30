@@ -1,0 +1,79 @@
+name: Kolla Telegram-knapptryck
+
+# FAS: "Ta spelet" via Telegram. Telegrams EGEN webhook-leverans fungerar INTE pålitligt mot Apps
+# Script (302-svar, verifierat live 2026-11-30 - se src/notifications/telegram_sender.py:s
+# moduldocstring) - polling var 5:e minut istället (offset från exakta 5-minutersmärken enligt
+# GitHubs egen rekommendation mot köbildning). Sajtens "Ta spelet"-knapp är opåverkad och förblir
+# nästan direkt (repository_dispatch, se bet-taken.yml).
+on:
+  schedule:
+    - cron: "2,7,12,17,22,27,32,37,42,47,52,57 * * * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: bettmoto-run
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Installera beroenden
+        run: pip install -r requirements.txt
+
+      - name: Återställ databas från cache
+        uses: actions/cache/restore@v4
+        with:
+          path: data/betting_engine.db
+          key: bettmoto-db-${{ github.run_id }}
+          restore-keys: |
+            bettmoto-db-
+
+      - name: Kolla Telegram-knapptryck
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GOOGLE_SHEETS_WEBHOOK_URL: ${{ secrets.GOOGLE_SHEETS_WEBHOOK_URL }}
+          WEBHOOK_SHARED_SECRET: ${{ secrets.WEBHOOK_SHARED_SECRET }}
+        run: python main.py --mode poll-telegram
+
+      - name: Spara databas till cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data/betting_engine.db
+          key: bettmoto-db-${{ github.run_id }}
+
+      - name: Bygg sajten (visa ett bekräftat spel direkt)
+        env:
+          GOOGLE_SHEETS_WEBHOOK_URL: ${{ secrets.GOOGLE_SHEETS_WEBHOOK_URL }}
+          TAKE_SECRET: ${{ secrets.TAKE_SECRET }}
+        run: python main.py --mode build-site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: run
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -59,17 +59,14 @@ redigeringsåtkomst annars skulle kunna läsa den.
    värde som `TELEGRAM_BOT_TOKEN` i `.env`) - används bara för att svara Telegram när knappen
    trycks (`answerCallbackQuery`), aldrig för att skicka meddelanden (det gör Python).
 
-### B. Peka Telegrams knapptryckningar på samma Apps Script-URL
+### B. Telegram-knapptryck läses av genom POLLING, inte en webhook
 
-Kör EN gång (byt ut `<BOT_TOKEN>` och `<WEBHOOK_URL>` mot din riktiga bot-token respektive den
-redan deployade Apps Script-URL:en från steg 7 ovan):
-
-```powershell
-curl "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook?url=<WEBHOOK_URL>"
-```
-
-Ett svar med `"ok":true` bekräftar att det funkade. Efter detta skickar Telegram automatiskt varje
-knapptryck till Apps Script - inget mer att göra där.
+**Uppdaterat 2026-11-30, efter live-test**: Telegrams egen webhook-leverans fungerar INTE
+pålitligt mot Apps Script (`doPost(e)` svarar alltid med en 302-omdirigering, som Telegrams
+webhook-leverans inte följer - bekräftat mot både en gammal och en helt färsk, korrekt deployad
+URL). Ingen `setWebhook` behövs eller ska köras - GitHub Actions (`poll-telegram.yml`) frågar
+istället Telegram var 5:e minut om något knapptryck kommit (`getUpdates`), helt utan Apps Script
+inblandat i den vägen. Sajtens "Ta spelet"-knapp är opåverkad och förblir nästan direkt.
 
 ### C. Nya GitHub Secrets
 

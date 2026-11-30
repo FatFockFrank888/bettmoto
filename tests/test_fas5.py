@@ -634,6 +634,60 @@ def test_mode_live_tennis_matches_correct_player_regardless_of_odds_outcome_orde
     assert calls[0]["selection"] == "Player One" and calls[0]["best_price"] == pytest.approx(1.70, abs=1e-9)
 
 
+def test_db_setting_roundtrip_and_overwrite(tmp_path):
+    db = DatabaseManager(tmp_path / "settings.db")
+    assert db.get_setting("telegram_last_update_id") is None
+    db.set_setting("telegram_last_update_id", "5")
+    assert db.get_setting("telegram_last_update_id") == "5"
+    db.set_setting("telegram_last_update_id", "9")   # samma nyckel igen -> uppdateras, inte dubblett
+    assert db.get_setting("telegram_last_update_id") == "9"
+
+
+def test_mode_poll_telegram_confirms_and_persists_offset(tmp_path, monkeypatch):
+    """FAS: 'Ta spelet' via Telegram-polling - end-to-end genom main.py:s tunna CLI-lager."""
+    from src.agents.decision_engine import DecisionResult
+    from src.notifications import telegram_sender
+
+    db = DatabaseManager(tmp_path / "poll.db")
+    decision = DecisionResult(match_id="m1", sport="nba", match_name="A v B", market="h2h",
+                              selection="A", odds=1.8, no_vig_prob=0.55, model_prob=0.6, edge_pct=5.0,
+                              stake_sek=150.0, stealth_status="PASS")
+    assert suggest_bet(decision, db) == "SUGGESTED"
+
+    req = telegram_sender.TakeRequest(sport="nba", match_id="m1", market="h2h", selection="A", callback_query_id="cq1")
+    monkeypatch.setattr(telegram_sender, "poll_callback_queries", lambda token, chat_id, offset=None: ([req], 99))
+    answer_calls = []
+    monkeypatch.setattr(telegram_sender, "answer_callback_query", lambda *a, **kw: answer_calls.append(a) or True)
+    confirm_calls = []
+    monkeypatch.setattr(telegram_sender, "send_confirmation", lambda *a, **kw: confirm_calls.append(a) or True)
+    publish_calls = []
+    monkeypatch.setattr(app, "confirm_and_publish", lambda match_id, market, selection, sport, db, url, secret=None:
+                        publish_calls.append(match_id) or "PUBLISHED")
+
+    counts = app.mode_poll_telegram(db, "TOK", "123", "http://x", webhook_secret="s3cr3t")
+    assert counts == {"checked": 1, "confirmed": 1, "not_found": 0}
+    assert publish_calls == ["m1"]
+    assert len(answer_calls) == 1 and len(confirm_calls) == 1
+    assert db.get_setting("telegram_last_update_id") == "99"   # sparat för nästa polling
+
+
+def test_mode_poll_telegram_not_found_still_answers_and_does_not_confirm(tmp_path, monkeypatch):
+    from src.notifications import telegram_sender
+
+    db = DatabaseManager(tmp_path / "poll2.db")
+    req = telegram_sender.TakeRequest(sport="nba", match_id="ghost", market="h2h", selection="X", callback_query_id="cq2")
+    monkeypatch.setattr(telegram_sender, "poll_callback_queries", lambda token, chat_id, offset=None: ([req], 5))
+    answer_calls = []
+    monkeypatch.setattr(telegram_sender, "answer_callback_query", lambda *a, **kw: answer_calls.append(a[-1]) or True)
+    confirm_calls = []
+    monkeypatch.setattr(telegram_sender, "send_confirmation", lambda *a, **kw: confirm_calls.append(True) or True)
+
+    counts = app.mode_poll_telegram(db, "TOK", "123", "http://x")   # riktig confirm_and_publish, ingen SUGGESTED finns
+    assert counts == {"checked": 1, "confirmed": 0, "not_found": 1}
+    assert confirm_calls == []
+    assert len(answer_calls) == 1 and "Hittades inte" in answer_calls[0]
+
+
 def test_mode_process_taken_publishes_and_sends_telegram_confirmation(tmp_path, monkeypatch):
     """FAS: 'Ta spelet' end-to-end genom main.py:s tunna CLI-lager."""
     from src.agents.decision_engine import DecisionResult

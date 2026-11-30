@@ -77,6 +77,14 @@ CREATE TABLE IF NOT EXISTS nba_league_averages (
     avg_ortg REAL NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+-- Generisk key-value-lagring (FAS: "Ta spelet", Telegram-polling) - just nu bara
+-- telegram_last_update_id (Telegrams getUpdates kräver ett offset för att inte bearbeta samma
+-- knapptryck två gånger - se src/notifications/telegram_sender.py:poll_callback_queries).
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 PLAYER_COLUMNS: tuple[str, ...] = (
@@ -303,6 +311,19 @@ class DatabaseManager:
                 (status, profit_sek, match_id, market, selection),
             )
             return cur.rowcount == 1
+
+    def get_setting(self, key: str) -> Optional[str]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+            return row["value"] if row else None
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
 
     def get_matches_by_status(self, status: str) -> list[dict[str, Any]]:
         with self.connect() as conn:

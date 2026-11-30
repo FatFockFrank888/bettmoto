@@ -79,6 +79,13 @@ NÄR FÖRSLAGET SKAPADES. Användaren bad uttryckligen om "nästan direkt", inte
 helst kan läsa dess JS-källkod; ett läckt TAKE_SECRET kan bara trigga en bekräftelse av ett spel
 som redan var ett riktigt SUGGESTED-förslag (se db_manager.confirm_suggested_match), aldrig skapa
 ett helt påhittat spel.
+
+TELEGRAM-UPPFÖLJNING (samma dag): Telegrams EGEN webhook-leverans visade sig INTE fungera
+pålitligt mot Apps Script (verifierat live, inte gissat - doPost(e) svarar alltid med en
+302-omdirigering som Telegram inte följer). Löst med POLLING istället (`--mode poll-telegram`,
+.github/workflows/poll-telegram.yml, var 5:e minut) - se src/notifications/telegram_sender.py:s
+moduldocstring. Sajtens "Ta spelet"-knapp är opåverkad (webbläsarens fetch() följer
+omdirigeringar) och förblir nästan direkt.
 """
 from __future__ import annotations
 
@@ -185,6 +192,42 @@ def mode_build_site(
     from src.site_export import build_site
     build_site(db, Path(out_dir), webhook_url=webhook_url, take_secret=take_secret)
     log.info("build-site: klart (%s).", out_dir)
+
+
+def mode_poll_telegram(
+    db: DatabaseManager, telegram_token: str, telegram_chat_id: str,
+    webhook_url: Optional[str], webhook_secret: Optional[str] = None,
+) -> dict[str, int]:
+    """FAS: 'Ta spelet' via Telegram - POLLING var 5:e minut (.github/workflows/poll-telegram.yml),
+    INTE webhook (se src/notifications/telegram_sender.py:s moduldocstring för varför - Apps
+    Scripts 302-svar gör Telegrams egen webhook-leverans opålitlig, verifierat live)."""
+    from src.notifications.telegram_sender import answer_callback_query, poll_callback_queries, send_confirmation
+
+    counts = {"checked": 0, "confirmed": 0, "not_found": 0}
+    last_update_id = db.get_setting("telegram_last_update_id")
+    offset = int(last_update_id) if last_update_id is not None else None
+    take_requests, new_offset = poll_callback_queries(telegram_token, telegram_chat_id, offset=offset)
+    counts["checked"] = len(take_requests)
+    for req in take_requests:
+        if not webhook_url:
+            log.warning("poll-telegram: GOOGLE_SHEETS_WEBHOOK_URL saknas - kan inte publicera %s/%s/%s.",
+                       req.match_id, req.market, req.selection)
+            continue
+        status = confirm_and_publish(req.match_id, req.market, req.selection, req.sport, db,
+                                     webhook_url, secret=webhook_secret)
+        log.info("poll-telegram: %s/%s/%s -> %s", req.match_id, req.market, req.selection, status)
+        if status == "PUBLISHED":
+            counts["confirmed"] += 1
+            row = db.get_match(req.match_id, req.market, req.selection)
+            answer_callback_query(telegram_token, req.callback_query_id, "Taget - bokfört!")
+            if row is not None:
+                send_confirmation(telegram_token, telegram_chat_id, row["match_name"], row["selection"], row["stake_sek"])
+        else:
+            counts["not_found"] += 1
+            answer_callback_query(telegram_token, req.callback_query_id, "Hittades inte (redan taget?).")
+    if new_offset is not None:
+        db.set_setting("telegram_last_update_id", str(new_offset))
+    return counts
 
 
 def mode_process_taken(
@@ -484,7 +527,7 @@ def mode_live_nba(
 def main() -> None:
     load_dotenv()
     parser = argparse.ArgumentParser(description="BettMoto - kvantitativ sportbettingmotor")
-    parser.add_argument("--mode", choices=["live", "grade", "update-db", "process-taken", "build-site"], required=True)
+    parser.add_argument("--mode", choices=["live", "grade", "update-db", "process-taken", "build-site", "poll-telegram"], required=True)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -528,6 +571,12 @@ def main() -> None:
         log.info("live (NBA): %s", nba_counts)
     elif args.mode == "build-site":
         mode_build_site(db, webhook_url=webhook_url, take_secret=os.environ.get("TAKE_SECRET") or None)
+    elif args.mode == "poll-telegram":
+        if not telegram_token or not telegram_chat_id:
+            log.warning("poll-telegram: TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID saknas - hoppar över.")
+        else:
+            counts = mode_poll_telegram(db, telegram_token, telegram_chat_id, webhook_url, webhook_secret=webhook_secret)
+            log.info("poll-telegram: %s", counts)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,13 @@
 """Telegram-push (FAS: interface/overlay, "Ta spelet"-knappen). Ett PASS-beslut skickas som ett
-FÖRSLAG (inte ett redan bokfört spel) med en inline-knapp "✅ Ta spelet" - trycks den, routas
-knapptrycket (Telegrams egen webhook, satt att peka på samma Apps Script som webhook_sender.py
-använder, se src/sheets_sync/apps_script/Code.gs) till GitHubs repository_dispatch och
---mode process-taken bekräftar och publicerar spelet på riktigt (src/sheets_sync/webhook_sender.py).
+FÖRSLAG (inte ett redan bokfört spel) med en inline-knapp "✅ Ta spelet".
+
+Knapptryck läses av via POLLING (`poll_callback_queries`), INTE Telegrams egen webhook. Verifierat
+LIVE 2026-11-30 (inget gissat): Google Apps Scripts doPost(e) svarar ALLTID med en 302-
+omdirigering, och Telegrams webhook-leverans följer inte omdirigeringar - ett tryck på knappen
+nådde aldrig fram den vägen (bekräftat både mot en gammal OCH en helt färsk, korrekt deployad
+Apps Script-URL - `getWebhookInfo` visade "Wrong response from the webhook: 302 Found" båda
+gångerna). Sajtens "Ta spelet"-knapp (web/index.html, vanlig `fetch()`) påverkas INTE av detta -
+webbläsare följer omdirigeringar transparent, vilket redan var bevisat fungera sedan tidigare.
 
 callback_data (knappens "identitet" när den trycks) kodas som "<sport>:<match_id>|<market>|
 <selection>" - Telegram tillåter MAX 64 BYTES här (dokumenterad gräns, inte gissad). Ett för
@@ -13,6 +18,7 @@ bara UTAN knapp (aldrig en knapp som skulle kunna peka fel).
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Optional
 
 from src.agents.decision_engine import DecisionResult
@@ -50,6 +56,82 @@ def send_suggestion(
     if callback_data is not None:
         payload["reply_markup"] = {"inline_keyboard": [[{"text": "✅ Ta spelet", "callback_data": callback_data}]]}
     return post(TELEGRAM_API.format(token=token, method="sendMessage"), payload) is not None
+
+
+def _http_get_json(url: str, timeout: int = 15) -> Optional[dict]:
+    import requests
+    try:
+        resp = requests.get(url, timeout=timeout)
+        resp.raise_for_status()
+        return resp.json()
+    except requests.RequestException as exc:
+        log.warning("GET mot Telegram misslyckades: %s", exc)
+        return None
+
+
+@dataclass
+class TakeRequest:
+    sport: str
+    match_id: str
+    market: str
+    selection: str
+    callback_query_id: str
+
+
+def poll_callback_queries(
+    token: str, chat_id: str, offset: Optional[int] = None, fetch=_http_get_json,
+) -> tuple[list[TakeRequest], Optional[int]]:
+    """FAS: 'Ta spelet' via Telegram - POLLING (inte webhook). Google Apps Scripts doPost(e)
+    svarar ALLTID med en 302-omdirigering (verifierat live 2026-11-30, inget gissat) - Telegrams
+    webhook-leverans följer inte omdirigeringar, så ett knapptryck når aldrig fram den vägen
+    (bekräftat: `getWebhookInfo` visade "Wrong response from the webhook: 302 Found" även mot en
+    helt ny, korrekt deployad URL). getUpdates kräver inget sådant svar - Telegram levererar
+    direkt i JSON-kroppen till OSS, inget mellanled.
+
+    `offset`: Telegrams egen `update_id`-baserade paginering - skickas som `offset+1` i nästa
+    anrop (se Telegrams API-dokumentation) så samma knapptryck aldrig bearbetas två gånger.
+    Returnerar (lista TakeRequest, NYTT offset att spara - None om inga uppdateringar alls kom).
+    Ignorerar tyst: uppdateringar från andra chattar än `chat_id` (skydd mot missbruk - samma
+    princip som Code.gs:s TELEGRAM_CHAT_ID-koll), och callback_data som inte går att tolka
+    (format "<sport>:<match_id>|<market>|<selection>" - se _take_callback_data)."""
+    params = "" if offset is None else f"&offset={offset + 1}"
+    data = fetch(f"{TELEGRAM_API.format(token=token, method='getUpdates')}?timeout=0{params}")
+    if not isinstance(data, dict) or not data.get("ok"):
+        return [], None
+    results = data.get("result") or []
+    requests_out: list[TakeRequest] = []
+    new_offset: Optional[int] = None
+    for upd in results:
+        if not isinstance(upd, dict):
+            continue
+        uid = upd.get("update_id")
+        if isinstance(uid, int):
+            new_offset = uid if new_offset is None else max(new_offset, uid)
+        cq = upd.get("callback_query")
+        if not isinstance(cq, dict):
+            continue
+        from_id = str((cq.get("from") or {}).get("id") or "")
+        if from_id != str(chat_id):
+            log.warning("Telegram: callback_query från okänt chat-id %r - ignoreras.", from_id)
+            continue
+        raw = str(cq.get("data") or "")
+        sep = raw.find(":")
+        if sep < 0:
+            continue
+        parts = raw[sep + 1:].split("|")
+        if len(parts) != 3:
+            continue
+        cq_id = cq.get("id")
+        if not cq_id:
+            continue
+        requests_out.append(TakeRequest(sport=raw[:sep], match_id=parts[0], market=parts[1],
+                                        selection=parts[2], callback_query_id=str(cq_id)))
+    return requests_out, new_offset
+
+
+def answer_callback_query(token: str, callback_query_id: str, text: str, post: PostFn = http_post_json) -> bool:
+    return post(TELEGRAM_API.format(token=token, method="answerCallbackQuery"),
+               {"callback_query_id": callback_query_id, "text": text}) is not None
 
 
 def send_confirmation(
