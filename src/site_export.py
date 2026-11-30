@@ -18,6 +18,7 @@ from typing import Any, Optional
 
 from src.data_fetchers import espn_fetcher as ef
 from src.database.db_manager import DatabaseManager
+from src.utils.entity_resolver import normalize_name, resolve_tennis_player
 from src.utils.net_utils import FetchJson, http_get_json
 
 log = logging.getLogger(__name__)
@@ -54,6 +55,7 @@ def _bet_to_json(row: dict[str, Any]) -> dict[str, Any]:
         "key_factors": _loads(row.get("key_factors_json"), []),
         "risk_flags": _loads(row.get("risk_flags_json"), []),
         "analysis": analysis,
+        "shadow_reason": row.get("shadow_reason"),
     }
 
 
@@ -103,8 +105,33 @@ def _live_to_json(s: ef.LiveScore) -> dict[str, Any]:
     return {
         "event_id": s.event_id, "state": s.status_state, "period": s.period, "clock": s.display_clock,
         "home": s.home_name, "away": s.away_name, "home_score": s.home_score, "away_score": s.away_score,
-        "home_logo": s.home_logo, "away_logo": s.away_logo,
+        "home_logo": s.home_logo, "away_logo": s.away_logo, "start_time": s.start_time,
+        "home_lines": list(s.home_lines), "away_lines": list(s.away_lines), "sport": s.sport,
     }
+
+
+# Spelarprofil i tennisens matchvy (ESPN har ingen matchstatistik för tennis - summary-anropet ger
+# 400 och competitor.statistics är tom, verifierat 2026-11-30): bara värden ur vår egen databas.
+_PROFILE_FIELDS: tuple[str, ...] = ("tour", "hand", "height_cm", "elo_overall", "elo_hard", "elo_clay", "elo_grass",
+                                    "spw_pct", "rpw_pct", "overall_win_pct", "matches_played_7d", "last_match_date",
+                                    "last_match_sets_played", "last_match_total_games")
+SHADOW_REASONS: tuple[str, ...] = ("low_edge", "questionable", "totals_off", "match_block")
+
+
+def _tennis_profiles(db: DatabaseManager, names: set[str]) -> dict[str, dict[str, Any]]:
+    """{ESPN-namn: profil} för spelarna i våra tennisspel - samma rapidfuzz-matchning (>= 88 %) som
+    analysen; ingen träff = ingen profil (aldrig en gissad spelare)."""
+    if not names:
+        return {}
+    players = {p["player_id"]: p for p in db.get_tennis_players()}
+    index = {normalize_name(p["full_name"]): pid for pid, p in players.items()}
+    out: dict[str, dict[str, Any]] = {}
+    for name in names:
+        hit = resolve_tennis_player(name, index)
+        if hit is not None:
+            p = players[hit[0]]
+            out[name] = {"name": p["full_name"], **{k: p.get(k) for k in _PROFILE_FIELDS}}
+    return out
 
 
 def model_vs_market(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
@@ -143,11 +170,29 @@ def _sport_payload(db: DatabaseManager, sport: str, live_scores: list[ef.LiveSco
     shadow = [r for r in rows if r.get("is_shadow")]
     real.sort(key=lambda r: (_STATUS_ORDER.get(r["status"], 9), r.get("start_time") or "", r["created_at"]))
     shadow.sort(key=lambda r: (0 if r["status"] == "SHADOW" else 1, r.get("start_time") or "", r["created_at"]))
+    bets_json = [_bet_to_json(r) for r in real[:300]]
+    shadow_json = [_bet_to_json(r) for r in shadow[:300]]
+    if sport == "tennis":
+        # Lågsäsong/Challengers: ESPN listar dussintals tennismatcher vi aldrig rör - visa bara de vi
+        # har ett spel eller skuggspel på (etapp 4).
+        ours = {r["match_id"] for r in rows}
+        live_scores = [s for s in live_scores if s.event_id in ours]
+    profiles: dict[str, dict[str, Any]] = {}
+    if sport == "tennis":
+        names = {p["name"] for b in bets_json + shadow_json for p in (b["analysis"].get("participants") or [])
+                 if p.get("name")}
+        try:
+            profiles = _tennis_profiles(db, names)
+        except Exception:
+            log.exception("Kunde inte bygga spelarprofiler - matchvyn visas utan dem.")
     return {
         "generated_at": now.isoformat(),
         "live": [_live_to_json(s) for s in live_scores],
-        "bets": [_bet_to_json(r) for r in real[:300]],
-        "shadow": [_bet_to_json(r) for r in shadow[:300]],
+        "players": profiles,
+        "shadow_by_reason": {reason: ledger([r for r in shadow if (r.get("shadow_reason") or "unknown") == reason])["total"]
+                             for reason in SHADOW_REASONS + ("unknown",)},
+        "bets": bets_json,
+        "shadow": shadow_json,
         "ledger": ledger(real),
         "shadow_ledger": ledger(shadow),
         "model_vs_market": model_vs_market(db.get_line_snapshots(sport=sport)),

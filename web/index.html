@@ -169,6 +169,61 @@ tr:last-child td { border-bottom: none; }
 .legend { display: flex; gap: 14px; font-size: 11.5px; color: var(--text-dim); margin-bottom: 10px; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
 .mt { margin-top: 22px; }
+/* livescore-grupper + matchvy (etapp 4) */
+.live { cursor: pointer; transition: border-color .15s; }
+.live:hover { border-color: var(--border-2); }
+.lgrp { font: 700 11px 'Inter'; letter-spacing: 1px; text-transform: uppercase; color: var(--text-faint); margin: 4px 2px -2px; }
+.sets { display: flex; gap: 6px; margin-right: 6px; }
+.sets span { font-size: 15px; color: var(--text-dim); min-width: 12px; text-align: center; }
+.sets span.w { color: var(--text); font-weight: 700; }
+details.fold > summary { list-style: none; cursor: pointer; color: var(--text-dim); font: 600 12.5px 'Inter';
+  padding: 10px 14px; border: 1px dashed var(--border); border-radius: var(--radius); }
+details.fold > summary::-webkit-details-marker { display: none; }
+details.fold > summary::before { content: "▸ "; } details.fold[open] > summary::before { content: "▾ "; }
+details.fold[open] > summary { margin-bottom: 12px; }
+.mvbtn { border: 1px solid var(--border-2); background: transparent; color: var(--text-dim); font: 600 12px 'Inter';
+  padding: 6px 12px; border-radius: 999px; cursor: pointer; margin-top: 12px; }
+.mvbtn:hover { color: var(--text); border-color: var(--text-faint); }
+.hl { box-shadow: 0 0 0 2px var(--accent); }
+.sheet { position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,.62); display: none; padding: 24px; overflow-y: auto; }
+.sheet.open { display: block; }
+.sheet-box { max-width: 940px; margin: 0 auto; background: var(--bg); border: 1px solid var(--border); border-radius: 18px; overflow: hidden; }
+.sheet-top { position: sticky; top: 0; z-index: 2; display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  padding: 12px 16px; background: rgba(10,14,19,.95); border-bottom: 1px solid var(--border); }
+.sheet-top b { font-family: 'Barlow Condensed', sans-serif; font-size: 18px; letter-spacing: .5px; }
+.xbtn { border: none; background: var(--panel-3); color: var(--text); width: 34px; height: 34px; border-radius: 50%; font-size: 18px; cursor: pointer; }
+#sheet-body { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+@media (max-width: 700px) { .sheet { padding: 0; } .sheet-box { border-radius: 0; border: none; min-height: 100%; } }
+.mv-score .row + .row { margin-top: 10px; }
+.mv-score .score { font-size: 34px; }
+.rec { font-size: 11.5px; color: var(--text-faint); margin-left: 6px; font-weight: 500; }
+table.ls td, table.ls th { text-align: center; padding: 6px 8px; } table.ls td:first-child, table.ls th:first-child { text-align: left; }
+table.ls td.tot { font-weight: 700; }
+.cmp { display: grid; grid-template-columns: 1fr 120px 1fr; gap: 8px; align-items: center; font-size: 12.5px; }
+.cmp + .cmp { margin-top: 8px; }
+.cmp .lbl { text-align: center; color: var(--text-dim); font-size: 11.5px; }
+.cmp .side { display: flex; align-items: center; gap: 8px; }
+.cmp .side.l { flex-direction: row-reverse; }
+.cmp .cbar { flex: 1; height: 7px; background: var(--panel-3); border-radius: 5px; overflow: hidden; display: flex; }
+.cmp .side.l .cbar { justify-content: flex-end; }
+.cmp .cbar i { display: block; height: 100%; border-radius: 5px; background: var(--blue); }
+.cmp .side.r .cbar i { background: var(--accent); }
+.cmp .v { font-family: 'Barlow Condensed', sans-serif; font-size: 16px; font-weight: 700; min-width: 44px; }
+.cmp .side.l .v { text-align: right; }
+table.box { font-size: 12.5px; white-space: nowrap; }
+table.box td, table.box th { padding: 6px 7px; text-align: right; }
+table.box td:first-child, table.box th:first-child { text-align: left; position: sticky; left: 0; background: var(--panel); z-index: 1; }
+table.box tr.bench td { border-top: 1px solid var(--border-2); }
+table.box tr.tot td { font-weight: 700; color: var(--text-dim); }
+.starter { color: var(--accent); font-size: 10px; margin-left: 4px; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip { font-size: 11.5px; padding: 4px 8px; border-radius: 8px; background: var(--panel-3); }
+.chip.W { color: var(--accent); } .chip.L { color: var(--red); }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media (max-width: 700px) { .two { grid-template-columns: 1fr; } }
+.ldr { display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.ldr:last-child { border-bottom: none; }
+.ldr b { font-family: 'Barlow Condensed', sans-serif; font-size: 16px; }
 </style>
 </head>
 <body>
@@ -194,17 +249,21 @@ tr:last-child td { border-bottom: none; }
 <main>
   <section class="view active" id="v-spel">
     <div class="grid2">
-      <div><h2 class="sec">Livescore</h2><div class="stack" id="live"></div></div>
       <div>
         <h2 class="sec">Förslag <span class="n" id="n-sugg"></span></h2><div class="stack" id="sugg"></div>
         <h2 class="sec mt">Mina öppna spel <span class="n" id="n-open"></span></h2><div class="stack" id="open"></div>
       </div>
+      <div><h2 class="sec">Livescore <span class="n">tryck på en match för statistik</span></h2><div class="stack" id="live"></div></div>
     </div>
   </section>
   <section class="view" id="v-analys"><div class="stack" id="analys"></div></section>
   <section class="view" id="v-bokforing"><div id="bokforing"></div></section>
   <section class="view" id="v-skugga"><div id="skugga"></div></section>
 </main>
+<div class="sheet" id="sheet"><div class="sheet-box">
+  <div class="sheet-top"><b id="sheet-title">Match</b><button class="xbtn" id="sheet-x" aria-label="Stäng">×</button></div>
+  <div id="sheet-body"></div>
+</div></div>
 <script>
 const REFRESH_MS = 60000;
 const WEBHOOK_URL = "__WEBHOOK_URL__";
@@ -217,6 +276,9 @@ const VIEWS = ["spel", "analys", "bokforing", "skugga"];
 let sport = new URLSearchParams(location.search).get("sport") === "tennis" ? "tennis" : "nba";
 let view = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "spel";
 let data = null;
+// ?m=<match_id>#analys markerar matchens analyskort; ?match=<match_id> öppnar matchvyn direkt.
+let focusMatch = new URLSearchParams(location.search).get("m");
+let openOnLoad = new URLSearchParams(location.search).get("match");
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 const kr = v => v == null ? "–" : `${v > 0 ? "+" : ""}${Math.round(v).toLocaleString("sv-SE")} kr`;
@@ -239,9 +301,18 @@ function avatar(p) {
 const parts = b => (b.analysis && b.analysis.participants) || [];
 
 /* ---------------------------------------------------------------- Spel */
+const REASON = {low_edge: "Låg edge", questionable: "Osäker spelare", totals_off: "Totaler avstängda",
+                match_block: "Matchspärr", unknown: "Okänt skäl"};
+const REASON_HELP = {low_edge: "edge över 0 men under 3,2 %-golvet", questionable: "osäker rotationsspelare – marknaden vet troligen mer",
+  totals_off: "NBA-totaler spelas inte live förrän modellen bevisat sig", match_block: "en huvudlinje i matchen hade över 11 % edge (anomali)",
+  unknown: "skapade innan skälen sparades"};
+const sum = a => (a || []).reduce((x, y) => x + y, 0);
+// Poängläge mot ett spel. Tennis: matchvinnare räknas i set, handikapp/total i games (summan av games per set,
+// tiebreak-set = 7-6 - samma som rättningen).
 function liveProgress(bet, s) {
   if (s.home_score == null || s.away_score == null || s.state === "pre") return "";
-  const home = s.home_score, away = s.away_score;
+  const tennisGames = sport === "tennis" && bet.market !== "h2h";
+  const home = tennisGames ? sum(s.home_lines) : s.home_score, away = tennisGames ? sum(s.away_lines) : s.away_score;
   let txt = "", cls = "flat";
   if (bet.market === "totals") {
     const tot = home + away, need = bet.line - tot;
@@ -253,31 +324,255 @@ function liveProgress(bet, s) {
     const isHome = norm(bet.pick) === norm(s.home);
     const margin = isHome ? home - away : away - home;
     const v = margin + (bet.market === "spreads" ? bet.line : 0);
-    txt = bet.market === "spreads" ? `Täcker med ${v > 0 ? "+" : ""}${v.toFixed(1)}` : (margin > 0 ? `Leder med ${margin}` : margin < 0 ? `Under med ${-margin}` : "Lika");
+    const what = sport === "tennis" && bet.market === "h2h" ? " set" : "";
+    txt = bet.market === "spreads" ? `Täcker med ${v > 0 ? "+" : ""}${v.toFixed(1)}` : (margin > 0 ? `Leder med ${margin}${what}` : margin < 0 ? `Under med ${-margin}${what}` : "Lika");
     cls = v > 0 ? "up" : v < 0 ? "down" : "flat";
   }
   return `<span class="track ${cls}">${esc(txt)}</span>`;
 }
 const norm = s => String(s || "").toLowerCase().normalize("NFKD").replace(/[^a-z0-9 ]/g, "").trim();
+const oursFor = id => data.bets.filter(b => b.match_id === id && b.status !== "EXPIRED");
+const shadowsFor = id => (data.shadow || []).filter(b => b.match_id === id);
+function partOf(name) { for (const b of data.bets.concat(data.shadow || [])) for (const p of parts(b)) if (norm(p.name) === norm(name)) return p; return null; }
 
+function setCells(mine, theirs) {
+  if (!mine || !mine.length) return "";
+  return `<span class="sets num">${mine.map((g, i) => `<span class="${theirs && g > (theirs[i] ?? -1) ? "w" : ""}">${g}</span>`).join("")}</span>`;
+}
+function liveCard(s) {
+  const mine = oursFor(s.event_id);
+  const av = (logo, name) => logo ? `<img class="crest" src="${esc(logo)}" alt="">` : avatar(partOf(name)) || "";
+  const tag = s.state === "in" ? '<span class="tag tag-live">LIVE</span>' : s.state === "post" ? '<span class="tag tag-post">SLUT</span>' : '<span class="tag tag-pre">KOMMANDE</span>';
+  const clock = s.state === "post" ? "Avslutad" : s.state === "pre" ? esc(when(s.start_time)) : esc(s.clock || (s.period ? (sport === "tennis" ? "Set " : "Period ") + s.period : ""));
+  const tennis = sport === "tennis";
+  const row = (logo, name, score, lines, other) => `<div class="row">${av(logo, name)}<span class="tname">${esc(name)}</span>
+      ${tennis ? setCells(lines, other) : ""}<span class="score num">${s.state === "pre" ? "" : score ?? "–"}</span></div>`;
+  return `<div class="card live ${s.state === "in" ? "is-live" : ""}" data-ev="${esc(s.event_id)}">
+    <div class="live-h">${tag}<span class="clock">${clock}</span></div>
+    ${row(s.home_logo, s.home, s.state === "pre" ? null : s.home_score, s.home_lines, s.away_lines)}
+    ${row(s.away_logo, s.away, s.state === "pre" ? null : s.away_score, s.away_lines, s.home_lines)}
+    ${mine.map(b => `<div class="mybet"><span>${b.status === "SUGGESTED" ? "Förslag" : "Ditt spel"}: <b>${esc(b.selection)}</b> @ ${b.odds.toFixed(2)}</span>${liveProgress(b, s)}</div>`).join("")}
+  </div>`;
+}
 function renderLive() {
   const el = document.getElementById("live");
-  const live = data.live || [];
-  if (!live.length) { el.innerHTML = '<div class="empty">Inga pågående eller nyss avslutade matcher.</div>'; return; }
-  const order = {in: 0, pre: 1, post: 2};
-  el.innerHTML = [...live].sort((a, b) => (order[a.state] ?? 3) - (order[b.state] ?? 3)).map(s => {
-    const mine = data.bets.filter(b => b.match_id === s.event_id && ["PENDING", "WON", "LOST", "VOID"].includes(b.status));
-    const flagOf = name => { for (const b of data.bets) for (const p of parts(b)) if (norm(p.name) === norm(name)) return p; return null; };
-    const av = (logo, name) => logo ? `<img class="crest" src="${esc(logo)}" alt="">` : avatar(flagOf(name)) || "";
-    const tag = s.state === "in" ? '<span class="tag tag-live">LIVE</span>' : s.state === "post" ? '<span class="tag tag-post">SLUT</span>' : '<span class="tag tag-pre">SNART</span>';
-    const clock = s.state === "post" ? "Avslutad" : esc(s.clock || (s.period ? "Period " + s.period : ""));
-    return `<div class="card live ${s.state === "in" ? "is-live" : ""}">
-      <div class="live-h">${tag}<span class="clock">${clock}</span></div>
-      <div class="row">${av(s.home_logo, s.home)}<span class="tname">${esc(s.home)}</span><span class="score num">${s.home_score ?? "–"}</span></div>
-      <div class="row">${av(s.away_logo, s.away)}<span class="tname">${esc(s.away)}</span><span class="score num">${s.away_score ?? "–"}</span></div>
-      ${mine.map(b => `<div class="mybet"><span>Ditt spel: <b>${esc(b.selection)}</b> @ ${b.odds.toFixed(2)}</span>${liveProgress(b, s)}</div>`).join("")}
-    </div>`;
-  }).join("");
+  const live = [...(data.live || [])].sort((a, b) => (a.start_time || "").localeCompare(b.start_time || ""));
+  if (!live.length) {
+    el.innerHTML = `<div class="empty">${sport === "tennis" ? "Inga pågående, kommande eller nyss avslutade matcher med våra spel eller skuggspel."
+      : "Inga pågående, kommande eller nyss avslutade matcher."}</div>`;
+    return;
+  }
+  const by = st => live.filter(s => s.state === st);
+  const inn = by("in"), pre = by("pre"), post = by("post").reverse();
+  el.innerHTML = (inn.length ? `<div class="lgrp">Pågår</div>${inn.map(liveCard).join("")}` : "")
+    + (pre.length ? `<div class="lgrp">Kommande</div>${pre.map(liveCard).join("")}` : "")
+    + (post.length ? `<details class="fold"${inn.length || pre.length ? "" : " open"}><summary>Avslutade senaste timmarna (${post.length})</summary>
+        <div class="stack">${post.map(liveCard).join("")}</div></details>` : "");
+}
+
+/* ---------------------------------------------------------------- Matchvy */
+// NBA: ESPN:s summary hämtas direkt av webbläsaren (öppen CORS, verifierat 2026-11-30) - riktiga
+// livesiffror utan extra körningar. Tennis: ESPN har ingen matchstatistik (summary ger 400) - set ur
+// livescoren + spelarnas värden ur BettMotos databas. Inget visas som ESPN/databasen inte har.
+const ESPN_NBA_SUMMARY = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=";
+const mv = {id: null, timer: null};
+const sheet = document.getElementById("sheet"), sheetBody = document.getElementById("sheet-body");
+function openMatch(id, push = true) {
+  mv.id = String(id);
+  sheet.classList.add("open"); document.body.style.overflow = "hidden";
+  if (push) history.pushState({match: mv.id}, "", `?sport=${sport}&match=${encodeURIComponent(mv.id)}#${view}`);
+  sheetBody.innerHTML = '<div class="empty">Hämtar matchdata…</div>';
+  sheet.scrollTop = 0;
+  renderMatch();
+}
+function closeMatchUi() {
+  clearTimeout(mv.timer); mv.id = null;
+  sheet.classList.remove("open"); document.body.style.overflow = "";
+}
+function closeMatch() {
+  if (history.state && history.state.match) history.back();   // popstate stänger
+  else { closeMatchUi(); history.replaceState(null, "", `?sport=${sport}#${view}`); }
+}
+document.getElementById("sheet-x").addEventListener("click", closeMatch);
+sheet.addEventListener("click", ev => { if (ev.target === sheet) closeMatch(); });
+document.addEventListener("keydown", ev => { if (ev.key === "Escape" && mv.id) closeMatch(); });
+window.addEventListener("popstate", () => {
+  const m = new URLSearchParams(location.search).get("match");
+  if (!m && mv.id) closeMatchUi(); else if (m && m !== mv.id) openMatch(m, false);
+});
+document.addEventListener("click", ev => {
+  const t = ev.target.closest("[data-ev]");
+  if (t && !ev.target.closest(".take") && !ev.target.closest(".sheet")) openMatch(t.dataset.ev);
+});
+
+function betRows(id, s) {
+  const real = oursFor(id), sh = shadowsFor(id);
+  if (!real.length && !sh.length) return "";
+  const line = b => `<div class="mybet"><span><span class="badge b-${b.status}">${STATUS[b.status] || b.status}</span>
+      ${MARKET[b.market] || b.market}: <b>${esc(b.selection)}</b> @ ${b.odds.toFixed(2)} · edge ${b.edge_pct.toFixed(1)} %
+      ${b.is_shadow ? `<span class="sub">(${esc(REASON[b.shadow_reason || "unknown"])})</span>` : ""}</span>${s ? liveProgress(b, s) : ""}</div>`;
+  return `<div class="card"><h2 class="sec">Våra spel i matchen</h2>${real.map(line).join("")}${sh.map(line).join("")}</div>`;
+}
+const SV = {"FG": "Fältmål", "Field Goal %": "Fältmål %", "3PT": "Trepoängare", "Three Point %": "Trepoäng %", "FT": "Straffar",
+  "Free Throw %": "Straff %", "Rebounds": "Returer", "Offensive Rebounds": "Off. returer", "Defensive Rebounds": "Def. returer",
+  "Assists": "Assist", "Steals": "Steals", "Blocks": "Blocks", "Total Turnovers": "Bolltapp", "Points in Paint": "Poäng i måla",
+  "Fast Break Points": "Kontringspoäng", "Points Conceded Off Turnovers": "Poäng på bolltapp", "Largest Lead": "Största ledning",
+  "Fouls": "Fouls", "Lead Changes": "Ledarbyten", "Points Per Game": "Poäng/match", "Points Against": "Insläppta/match",
+  "Last Ten Games": "Senaste 10", "Streak": "Svit", "Rebounds Per Game": "Returer/match", "Assists Per Game": "Assist/match",
+  "Blocks Per Game": "Blocks/match", "Steals Per Game": "Steals/match", "Turnovers Per Game": "Bolltapp/match",
+  "Total Turnovers Per Game": "Bolltapp/match", "Team Turnovers Per Game": "Lagbolltapp/match", "Fouls Per Game": "Fouls/match"};
+const LEAD = {Points: "Poäng", Assists: "Assist", Rebounds: "Returer"};
+const numOf = v => { const t = String(v ?? "").trim(); const x = parseFloat(t); return /^-?[\d.]+\s?(%|cm)?$/.test(t) && isFinite(x) ? x : null; };
+function cmpRow(label, lv, rv) {
+  const a = numOf(lv), b = numOf(rv), tot = (a ?? 0) + (b ?? 0);
+  // Staplar bara när BÅDA sidor har ett tal - en ensam full stapel vore en skenbar jämförelse.
+  const w = x => a == null || b == null || tot <= 0 ? 0 : Math.max(4, x / tot * 100);
+  return `<div class="cmp"><div class="side l"><span class="v num">${esc(lv ?? "–")}</span><div class="cbar"><i style="width:${w(a)}%"></i></div></div>
+    <div class="lbl">${esc(SV[label] || label)}</div>
+    <div class="side r"><span class="v num">${esc(rv ?? "–")}</span><div class="cbar"><i style="width:${w(b)}%"></i></div></div></div>`;
+}
+const nbaLogo = t => t && t.abbreviation ? `https://a.espncdn.com/i/teamlogos/nba/500/${t.abbreviation.toLowerCase()}.png` : "";
+
+function nbaMatchHtml(d, id) {
+  const comp = ((d.header || {}).competitions || [])[0] || {};
+  const cs = comp.competitors || [];
+  const home = cs.find(c => c.homeAway === "home") || cs[0], away = cs.find(c => c.homeAway === "away") || cs[1];
+  if (!home || !away || !home.team || !away.team) return betRows(id, null) + '<div class="empty">ESPN saknar data för matchen.</div>';
+  const st = (comp.status || {}).type || {}, state = st.state;
+  const rec = c => ((c.record || []).find(r => r.type === "total") || {}).summary;
+  const s = {state, home: home.team.displayName, away: away.team.displayName,
+             home_score: state === "pre" ? null : Number(home.score), away_score: state === "pre" ? null : Number(away.score)};
+  const tag = state === "in" ? '<span class="tag tag-live">LIVE</span>' : state === "post" ? '<span class="tag tag-post">SLUT</span>' : '<span class="tag tag-pre">KOMMANDE</span>';
+  const head = `<div class="card mv-score">
+    <div class="live-h">${tag}<span class="clock">${esc(state === "pre" ? when(comp.date) : st.shortDetail || st.detail || "")}</span></div>
+    ${[home, away].map(c => `<div class="row"><img class="crest" src="${esc(nbaLogo(c.team))}" alt=""><span class="tname">${esc(c.team.displayName)}<span class="rec">${esc(rec(c) || "")}${c === home ? " · hemma" : ""}</span></span>
+      <span class="score num">${state === "pre" ? "" : esc(c.score ?? "–")}</span></div>`).join("")}
+  </div>`;
+  const nper = Math.max((home.linescores || []).length, (away.linescores || []).length);
+  const lineTable = nper ? `<div class="card"><h2 class="sec">Per period</h2><div class="tablewrap"><table class="ls">
+    <tr><th></th>${Array.from({length: nper}, (_, i) => `<th>${i < 4 ? "Q" + (i + 1) : "OT" + (i - 3)}</th>`).join("")}<th>Tot</th></tr>
+    ${[home, away].map(c => `<tr><td>${esc(c.team.abbreviation)}</td>${Array.from({length: nper}, (_, i) => `<td class="num">${esc(((c.linescores || [])[i] || {}).displayValue ?? "")}</td>`).join("")}<td class="num tot">${esc(c.score ?? "")}</td></tr>`).join("")}
+  </table></div></div>` : "";
+  const box = d.boxscore || {};
+  const teamStats = tid => ((box.teams || []).find(t => t.team && String(t.team.id) === String(tid)) || {}).statistics || [];
+  const hs = teamStats(home.team.id), as = teamStats(away.team.id);
+  const val = (arr, label) => (arr.find(x => x.label === label) || {}).displayValue;
+  const legend = `<div class="legend"><span><i style="background:var(--blue)"></i>${esc(home.team.abbreviation)}</span><span><i style="background:var(--accent)"></i>${esc(away.team.abbreviation)}</span></div>`;
+  let statsCard = "";
+  if (state === "pre") {
+    const labels = hs.map(x => x.label).filter(l => l && val(as, l) != null);
+    statsCard = labels.length ? `<div class="card"><h2 class="sec">Säsongssnitt</h2>${legend}${labels.map(l => cmpRow(l, val(hs, l), val(as, l))).join("")}</div>` : "";
+  } else {
+    const want = ["FG", "Field Goal %", "3PT", "Three Point %", "FT", "Free Throw %", "Rebounds", "Offensive Rebounds", "Assists", "Steals",
+                  "Blocks", "Total Turnovers", "Points in Paint", "Fast Break Points", "Points Conceded Off Turnovers", "Largest Lead", "Fouls"];
+    const labels = want.filter(l => val(hs, l) != null || val(as, l) != null);
+    statsCard = labels.length ? `<div class="card"><h2 class="sec">Lagstatistik</h2>${legend}${labels.map(l => cmpRow(l, val(hs, l), val(as, l))).join("")}</div>` : "";
+  }
+  const leaders = (d.leaders || []).filter(t => t.team && (t.leaders || []).length);
+  const leadersCard = leaders.length ? `<div class="card"><h2 class="sec">${state === "pre" ? "Bästa spelarna i säsong (snitt)" : "Matchens bästa"}</h2><div class="two">
+    ${leaders.map(t => `<div><div class="bet-match" style="margin-bottom:6px"><img class="crest" src="${esc(nbaLogo(t.team))}" alt="">${esc(t.team.displayName)}</div>
+      ${(t.leaders || []).map(c => { const l = (c.leaders || [])[0]; return l ? `<div class="ldr"><span>${esc(LEAD[c.displayName] || c.displayName)}: ${esc((l.athlete || {}).displayName || "")}</span><b>${esc(l.displayValue)}</b></div>` : ""; }).join("")}</div>`).join("")}
+  </div></div>` : "";
+  let playersCard = "";
+  if (state !== "pre") {
+    const cols = ["MIN", "PTS", "REB", "AST", "3PT", "FG", "FT", "STL", "BLK", "TO", "PF", "+/-"];
+    const isHome = t => t.team && String(t.team.id) === String(home.team.id);
+    const teams = (box.players || []).filter(t => t.team).slice().sort((a, b) => (isHome(a) ? 0 : 1) - (isHome(b) ? 0 : 1));
+    playersCard = teams.map(t => {
+      const sblock = (t.statistics || [])[0] || {}, labels = sblock.labels || [];
+      const idx = cols.map(c => labels.indexOf(c));
+      const athletes = sblock.athletes || [];
+      const played = athletes.filter(a => !a.didNotPlay && (a.stats || []).length);
+      const dnp = athletes.filter(a => a.didNotPlay || !(a.stats || []).length);
+      const starters = played.filter(a => a.starter), bench = played.filter(a => !a.starter);
+      const nm = a => (a.athlete || {}).shortName || (a.athlete || {}).displayName || "";
+      const row = (a, cls = "") => `<tr class="${cls}"><td>${esc(nm(a))}${a.starter ? '<span class="starter">S</span>' : ""}</td>${idx.map(i => `<td class="num">${i >= 0 ? esc((a.stats || [])[i] ?? "") : ""}</td>`).join("")}</tr>`;
+      const totals = sblock.totals || [];
+      return `<div class="card"><h2 class="sec"><img class="crest" src="${esc(nbaLogo(t.team))}" alt="">${esc(t.team.displayName)} – spelare</h2>
+        <div class="tablewrap"><table class="box"><tr><th>Spelare</th>${cols.map(c => `<th>${c}</th>`).join("")}</tr>
+        ${starters.map(a => row(a)).join("")}${bench.map((a, i) => row(a, i === 0 && starters.length ? "bench" : "")).join("")}
+        ${totals.length ? `<tr class="tot"><td>Totalt</td>${idx.map(i => `<td class="num">${i >= 0 ? esc(totals[i] ?? "") : ""}</td>`).join("")}</tr>` : ""}
+        </table></div>
+        ${dnp.length ? `<div class="note">Spelade inte: ${dnp.map(a => `${esc((a.athlete || {}).displayName || "")}${a.reason ? " (" + esc(String(a.reason).toLowerCase()) + ")" : ""}`).join(", ")}</div>` : ""}
+      </div>`;
+    }).join("");
+  }
+  let preCards = "";
+  if (state === "pre") {
+    const inj = (d.injuries || []).filter(t => t.team && (t.injuries || []).length);
+    preCards += inj.length ? `<div class="card"><h2 class="sec">Skador (ESPN)</h2><div class="two">${inj.map(t => `<div>
+      <div class="bet-match" style="margin-bottom:6px"><img class="crest" src="${esc(nbaLogo(t.team))}" alt="">${esc(t.team.displayName)}</div>
+      ${t.injuries.map(x => { const det = x.details || {}, ath = x.athlete || {}; return `<div class="ldr"><span>${esc(ath.displayName || "")} <span class="sub">${esc((ath.position || {}).abbreviation || "")}${det.type ? " · " + esc(det.type) : ""}${det.returnDate ? " · tillbaka " + esc(det.returnDate) : ""}</span></span><b class="${x.status === "Out" ? "neg" : ""}">${esc(x.status || "")}</b></div>`; }).join("")}
+    </div>`).join("")}</div></div>` : "";
+    const l5 = (d.lastFiveGames || []).filter(t => t.team && (t.events || []).length);
+    preCards += l5.length ? `<div class="card"><h2 class="sec">Senaste fem matcherna</h2>${l5.map(t => `<div style="margin-bottom:10px">
+      <div class="sub" style="margin-bottom:6px">${esc(t.team.displayName)}</div><div class="chips">
+      ${t.events.map(e => `<span class="chip ${esc(e.gameResult)}">${esc(e.gameResult)} ${esc(e.score)} ${esc(e.atVs)} ${esc((e.opponent || {}).abbreviation || "")}</span>`).join("")}</div></div>`).join("")}</div>` : "";
+    const ss = (d.seasonseries || [])[0];
+    if (ss && ss.summary) preCards += `<div class="card"><h2 class="sec">Inbördes i säsong</h2><div class="sub">${esc(ss.summary)}${ss.seriesScore ? " · " + esc(ss.seriesScore) : ""}</div></div>`;
+  }
+  return head + lineTable + betRows(id, s) + statsCard + leadersCard + playersCard + preCards
+    + `<div class="note">Källa: ESPN, hämtas direkt${state === "in" ? " och uppdateras var 30:e sekund medan matchen pågår" : ""}.</div>`;
+}
+
+function tennisMatchHtml(id) {
+  const s = (data.live || []).find(x => x.event_id === id);
+  const all = oursFor(id).concat(shadowsFor(id));
+  const b0 = all[0];
+  const ps = b0 ? parts(b0) : [];
+  const names = s ? [s.home, s.away] : ps.map(p => p.name);
+  const ctx = b0 && b0.analysis ? b0.analysis.context : null;
+  const tag = !s ? "" : s.state === "in" ? '<span class="tag tag-live">LIVE</span>' : s.state === "post" ? '<span class="tag tag-post">SLUT</span>' : '<span class="tag tag-pre">KOMMANDE</span>';
+  const clock = s && s.state === "in" ? (s.period ? "Set " + s.period : "") : when((s && s.start_time) || (b0 && b0.start_time));
+  const head = `<div class="card mv-score">
+    <div class="live-h">${tag}<span class="clock">${esc(clock)}${ctx ? " · " + esc(ctx.tournament) + " · " + esc(ctx.surface) + " · bäst av " + esc(ctx.best_of) : ""}</span></div>
+    ${names.map((n, i) => `<div class="row">${avatar(partOf(n)) || ""}<span class="tname">${esc(n)}</span>
+      ${s ? setCells(i ? s.away_lines : s.home_lines, i ? s.home_lines : s.away_lines) : ""}<span class="score num">${s && s.state !== "pre" ? esc((i ? s.away_score : s.home_score) ?? "–") : ""}</span></div>`).join("")}
+  </div>`;
+  const P = data.players || {};
+  const prof = names.map(n => P[n] || null);
+  const surf = ctx && ctx.surface ? String(ctx.surface).toLowerCase() : null;
+  const pctv = v => v == null ? null : `${(v <= 1 ? v * 100 : v).toFixed(1)} %`;
+  const rnd = v => v == null ? null : Math.round(v);
+  const SURF = {hard: "hardcourt", clay: "grus", grass: "gräs"};
+  const rows = [["Elo totalt", p => rnd(p.elo_overall)],
+    ...["hard", "clay", "grass"].map(k => [`Elo ${SURF[k]}${surf === k ? " ★" : ""}`, p => rnd(p["elo_" + k])]),
+    ["Servepoäng vunna", p => pctv(p.spw_pct)], ["Returpoäng vunna", p => pctv(p.rpw_pct)], ["Vinstprocent", p => pctv(p.overall_win_pct)],
+    ["Matcher senaste 7 d", p => p.matches_played_7d], ["Hand", p => ({R: "höger", L: "vänster"})[p.hand] || null],
+    ["Längd", p => p.height_cm ? `${Math.round(p.height_cm)} cm` : null],
+    ["Senaste match", p => p.last_match_date ? `${String(p.last_match_date).slice(0, 10)}${p.last_match_sets_played ? " · " + p.last_match_sets_played + " set" : ""}` : null]];
+  const missing = names.filter((n, i) => !prof[i]);
+  const profCard = prof.some(Boolean) ? `<div class="card"><h2 class="sec">Spelarna</h2>
+    <div class="legend"><span><i style="background:var(--blue)"></i>${esc(names[0] || "")}</span><span><i style="background:var(--accent)"></i>${esc(names[1] || "")}</span></div>
+    ${rows.map(([label, f]) => { const a = prof[0] ? f(prof[0]) : null, b = prof[1] ? f(prof[1]) : null;
+       return a == null && b == null ? "" : cmpRow(label, a ?? "–", b ?? "–"); }).join("")}
+    ${missing.length ? `<div class="note">${esc(missing.join(", "))} finns inte i vår databas – inga värden visas (aldrig gissade).</div>` : ""}
+    </div>` : '<div class="empty">Spelarna finns inte i vår databas.</div>';
+  return head + betRows(id, s) + profCard
+    + '<div class="note">ESPN har ingen matchstatistik för tennis (inga serve- eller returdata per match). Värdena ovan är spelarnas egna, ur BettMotos databas (Sackmann + ESPN). ★ = matchens underlag.</div>';
+}
+
+async function renderMatch() {
+  const id = mv.id; if (!id || !data) return;
+  clearTimeout(mv.timer);
+  const keep = sheet.scrollTop;
+  const anyBet = oursFor(id).concat(shadowsFor(id))[0];
+  const live = (data.live || []).find(x => x.event_id === id);
+  document.getElementById("sheet-title").textContent = live ? `${live.home} – ${live.away}` : anyBet ? anyBet.match : "Match";
+  if (sport === "tennis") { sheetBody.innerHTML = tennisMatchHtml(id); return; }
+  let d = null;
+  try { const r = await fetch(ESPN_NBA_SUMMARY + encodeURIComponent(id), {cache: "no-store"}); if (r.ok) d = await r.json(); } catch (e) { d = null; }
+  if (mv.id !== id) return;
+  if (!d) {
+    sheetBody.innerHTML = betRows(id, live) + '<div class="empty">Kunde inte hämta matchdata från ESPN just nu – försöker igen om 30 sekunder.</div>';
+    mv.timer = setTimeout(renderMatch, 30000); return;
+  }
+  sheetBody.innerHTML = nbaMatchHtml(d, id);
+  sheet.scrollTop = keep;
+  const tn = ((((d.header || {}).competitions || [])[0] || {}).competitors || []).map(c => (c.team || {}).displayName).filter(Boolean);
+  if (tn.length === 2) document.getElementById("sheet-title").textContent = tn.join(" – ");
+  const state = (((((d.header || {}).competitions || [])[0] || {}).status || {}).type || {}).state;
+  if (state === "in") mv.timer = setTimeout(renderMatch, 30000);
 }
 
 function betCard(b, withButton) {
@@ -300,6 +595,7 @@ function betCard(b, withButton) {
       <div><label>Edge</label><span class="num pos">${b.edge_pct.toFixed(1)} %</span></div>
     </div>
     ${withButton ? `<button class="take" data-m="${esc(b.match_id)}" data-k="${esc(b.market)}" data-s="${esc(b.selection)}">✅ Ta spelet</button>` : ""}
+    <button class="mvbtn" data-ev="${esc(b.match_id)}">📊 Matchvy</button>
   </div>`;
 }
 
@@ -356,7 +652,10 @@ function analysisCard(b) {
   const model = b.model_prob * 100, market = b.no_vig_prob * 100, implied = 100 / b.odds;
   const exp = Object.entries(a.expected || {}).map(([k, v]) => `<li>${esc(k)}: <b>${v > 0 && !k.includes("Förväntade") ? "+" : ""}${v} ${esc(u)}</b></li>`).join("");
   const prices = (a.prices || []).map(p => `${esc(BOOK[p.bookmaker] || p.bookmaker)} ${p.odds.toFixed(2)}`).join(" · ");
-  return `<div class="card an">
+  // Hemmamarginalen finns redan som "Förväntad marginal <lag> (modell)" - visa den inte två gånger.
+  const hasExpMargin = Object.keys(a.expected || {}).some(k => k.startsWith("Förväntad marginal"));
+  const factors = (b.key_factors || []).filter(f => !(hasExpMargin && f.startsWith("Förväntad marginal (hemma)")));
+  return `<div class="card an" data-mid="${esc(b.match_id)}">
     <div class="an-head">
       <div><div class="vs">${ps[0] ? avatar(ps[0]) + esc(ps[0].name) : esc(b.match)}${ps[1] ? `<span class="x">vs</span>${avatar(ps[1])}${esc(ps[1].name)}` : ""}</div>
         <div class="sub">${esc(when(b.start_time))}${a.context ? ` · ${esc(a.context.tournament)} · ${esc(a.context.surface)} · bäst av ${a.context.best_of}` : ""}</div></div>
@@ -380,10 +679,11 @@ function analysisCard(b) {
         <ul class="facts">
           <li>Edge <b class="pos">${b.edge_pct.toFixed(1)} %</b>${b.p_push > 0 ? ` · push-risk ${(b.p_push * 100).toFixed(1)} %` : ""}</li>
           ${exp}
-          ${(b.key_factors || []).map(f => `<li>${esc(f)}</li>`).join("")}
+          ${factors.map(f => `<li>${esc(f)}</li>`).join("")}
           ${(b.risk_flags || []).map(f => `<li class="risk">⚠ ${esc(f)}</li>`).join("")}
           ${prices ? `<li>Priser: ${prices}</li>` : ""}
         </ul>
+        <button class="mvbtn" data-ev="${esc(b.match_id)}">📊 Matchvy</button>
       </div>
       <div>
         ${(a.series || []).map(s => seriesChart(s, u)).join("") || '<div class="sub">Ingen historik i datan.</div>'}
@@ -399,6 +699,11 @@ function renderAnalys() {
   document.getElementById("c-analys").textContent = list.length || "";
   document.getElementById("analys").innerHTML = list.length ? list.map(analysisCard).join("")
     : '<div class="empty">Ingen analys att visa – inga förslag eller öppna spel just nu.</div>';
+  // Direktlänk från Telegram (?m=<match_id>#analys): scrolla fram och markera rätt match - en gång.
+  if (focusMatch && view === "analys") {
+    const card = document.querySelector(`#analys .an[data-mid="${CSS.escape(focusMatch)}"]`);
+    if (card) { card.classList.add("hl"); setTimeout(() => card.scrollIntoView({behavior: "smooth", block: "start"}), 60); focusMatch = null; }
+  }
 }
 
 /* ---------------------------------------------------------------- Bokföring */
@@ -433,7 +738,17 @@ function ledgerHtml(L, rows, shadow) {
   const pending = rows.filter(r => r.status === (shadow ? "SHADOW" : "PENDING"));
   const list = r => `<tr><td>${esc(when(r.start_time).split(" ").slice(0, 3).join(" "))}</td><td>${esc(r.match)}</td><td>${MARKET[r.market]}</td>
     <td>${esc(r.selection)}</td><td class="r">${r.odds.toFixed(2)}</td><td class="r">${r.edge_pct.toFixed(1)} %</td><td class="r">${Math.round(r.stake_sek)} kr</td>
-    <td><span class="badge b-${r.status}">${STATUS[r.status] || r.status}</span></td><td class="r ${sign(r.profit_sek)}">${r.profit_sek == null ? "–" : kr(r.profit_sek)}</td></tr>`;
+    <td><span class="badge b-${r.status}">${STATUS[r.status] || r.status}</span></td>${shadow ? `<td>${esc(REASON[r.shadow_reason || "unknown"])}</td>` : ""}<td class="r ${sign(r.profit_sek)}">${r.profit_sek == null ? "–" : kr(r.profit_sek)}</td></tr>`;
+  const ncols = shadow ? 10 : 9;
+  const byReason = !shadow ? "" : `<div class="card mt"><h2 class="sec">Per skäl</h2><div class="tablewrap"><table>
+      <tr><th>Skäl</th><th class="r">Öppna</th><th class="r">Avgjorda</th><th class="r">V–F–Void</th><th class="r">Träff</th><th class="r">Väntad</th><th class="r">Resultat</th><th class="r">ROI</th></tr>
+      ${Object.keys(REASON).map(k => { const s = (data.shadow_by_reason || {})[k] || {n: 0}; const open = rows.filter(r => r.status === "SHADOW" && (r.shadow_reason || "unknown") === k).length;
+        if (!s.n && !open) return "";
+        return `<tr><td>${REASON[k]}<div class="sub">${REASON_HELP[k]}</div></td><td class="r">${open}</td><td class="r">${s.n || 0}</td>
+          <td class="r">${s.n ? `${s.won}–${s.lost}${s.void ? "–" + s.void : ""}` : "–"}</td><td class="r">${pct(s.hit_rate_pct)}</td><td class="r">${pct(s.expected_hit_pct)}</td>
+          <td class="r ${sign(s.profit_sek)}">${s.n ? kr(s.profit_sek) : "–"}</td><td class="r ${sign(s.roi_pct)}">${pct(s.roi_pct)}</td></tr>`; }).join("")}
+    </table></div><div class="note">Varje skäl är en spärr som kan utvärderas för sig: går skuggspelen med "Osäker spelare" plus över tid kostar spärren pengar,
+    går de minus skyddar den. Samma sak för matchspärren och de avstängda NBA-totalerna.</div></div>`;
   return `
     <div class="kpis">
       ${kpi("Resultat", kr(t.profit_sek), `${t.n} avgjorda${shadow ? " skuggspel (nominellt 100 kr/st)" : " spel"}`, sign(t.profit_sek))}
@@ -451,12 +766,13 @@ function ledgerHtml(L, rows, shadow) {
     <div class="card mt"><h2 class="sec">Per marknad</h2><div class="tablewrap"><table>
       <tr><th>Marknad</th><th class="r">Spel</th><th class="r">V–F–Void</th><th class="r">Träff</th><th class="r">Väntad</th><th class="r">Snittodds</th><th class="r">Satsat</th><th class="r">Resultat</th><th class="r">ROI</th></tr>
       ${byMarket}</table></div></div>
-    <div class="card mt"><h2 class="sec">${shadow ? "Skuggspel" : "Avgjorda spel"} <span class="n">${settled.length + pending.length}</span></h2><div class="tablewrap"><table>
-      <tr><th>Datum</th><th>Match</th><th>Marknad</th><th>Spel</th><th class="r">Odds</th><th class="r">Edge</th><th class="r">Insats</th><th>Status</th><th class="r">Resultat</th></tr>
+    ${byReason}
+    <div class="card mt"><h2 class="sec">${shadow ? "Skuggspel" : "Alla spel"} <span class="n">${settled.length + pending.length}</span></h2><div class="tablewrap"><table>
+      <tr><th>Datum</th><th>Match</th><th>Marknad</th><th>Spel</th><th class="r">Odds</th><th class="r">Edge</th><th class="r">Insats</th><th>Status</th>${shadow ? "<th>Skäl</th>" : ""}<th class="r">Resultat</th></tr>
       ${pending.map(list).join("")}${settled.map(list).join("") || ""}
-      ${!settled.length && !pending.length ? '<tr><td colspan="9" class="sub" style="text-align:center;padding:24px">Inget här ännu.</td></tr>' : ""}
+      ${!settled.length && !pending.length ? `<tr><td colspan="${ncols}" class="sub" style="text-align:center;padding:24px">Inget här ännu.</td></tr>` : ""}
     </table></div></div>
-    ${shadow ? '<div class="note">Skuggspel = bästa nära-missen per match (edge över 0 men under 3.2 %-golvet). Skickas aldrig live – de spåras bara för att se om golvet ligger rätt.</div>' : ""}`;
+    ${shadow ? '<div class="note">Skuggspel = spel som inte skickas live men spåras och rättas, nominellt 100 kr/st. Skälet visar varför: låg edge (under 3,2 %-golvet), osäker spelare, avstängda NBA-totaler eller matchspärr.</div>' : ""}`;
 }
 
 function mvmHtml(M) {
@@ -496,6 +812,8 @@ async function load() {
     data.shadow_ledger = data.shadow_ledger || {total: {}, by_market: {}, curve: [], calibration: []};
     render();
     document.getElementById("updated").textContent = "Uppdaterad " + when(data.generated_at);
+    if (openOnLoad) { const m = openOnLoad; openOnLoad = null; openMatch(m, false); }
+    else if (mv.id && sport === "tennis") renderMatch();   // tennisvyn bygger på data.json - följ med uppdateringen
   } catch (e) {
     document.getElementById("live").innerHTML = '<div class="empty">Kunde inte läsa data just nu.</div>';
   }

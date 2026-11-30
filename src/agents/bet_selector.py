@@ -20,9 +20,11 @@ Regler (alla dokumenterade, inga dolda vikter):
     skada/felaktiga odds som tidigare, utsträckt till alla marknader. Skärpt efter live-
     torrkörning 2026-11-30: Wizards-Hornets gav 35.7 % "edge" på sidan (modellen missade
     uppenbart något) men hade ändå föreslagit en total i samma match - en missad skada påverkar
-    både marginal och total. Skuggspel i en dimension UTAN anomali sparas fortfarande (aldrig live).
+    både marginal och total. Skuggspel i en dimension UTAN anomali sparas fortfarande (aldrig live);
+    en PASS-kandidat där som spärren stoppar blir skuggspel med skälet "match_block" (etapp 4).
   * Skuggspel: finns ingen PASS i en dimension sparas den bästa REJECT_LOW_EDGE-kandidaten med
-    POSITIV edge som skuggspel (aldrig live, graderas lokalt för jämförelse - användarens beslut).
+    POSITIV edge som skuggspel (aldrig live, graderas lokalt för jämförelse - användarens beslut),
+    skäl "low_edge". main.py lägger till "questionable" (osäker rotationsspelare) och "totals_off".
 """
 from __future__ import annotations
 
@@ -133,11 +135,19 @@ def select_bets(decisions: list[DecisionResult]) -> Selection:
         if not in_dim or dim in anomalous:
             continue
         eligible = [d for d in in_dim if _within_alt_guard(d)]
-        passes = [d for d in eligible if d.stealth_status == "PASS"] if not anomalous else []
+        passes = [d for d in eligible if d.stealth_status == "PASS"]
         if passes:
-            sel.picks.append(max(passes, key=lambda d: (d.edge_pct, d.is_main_line)))
+            best = max(passes, key=lambda d: (d.edge_pct, d.is_main_line))
+            if anomalous:
+                # Matchspärren stoppar spelet, men kandidaten spåras som skuggspel - annars går det inte
+                # att utvärdera om spärren kostar eller sparar pengar (etapp 4).
+                sel.shadows.append(best.model_copy(update={"stealth_status": "REJECT_LOW_EDGE",
+                                                           "shadow_reason": "match_block"}))
+            else:
+                sel.picks.append(best)
             continue
         near = [d for d in eligible if d.stealth_status == "REJECT_LOW_EDGE" and d.edge_pct > 0.0]
         if near:
-            sel.shadows.append(max(near, key=lambda d: (d.edge_pct, d.is_main_line)))
+            sel.shadows.append(max(near, key=lambda d: (d.edge_pct, d.is_main_line)).model_copy(
+                update={"shadow_reason": "low_edge"}))
     return sel

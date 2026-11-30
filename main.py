@@ -832,10 +832,11 @@ def mode_live_nba(
                 selection.notes.append(f"Osäkra rotationsspelare ({'; '.join(key_q)}) - inget riktigt spel, "
                                        "bara skuggspel.")
                 counts["blocked_questionable"] = counts.get("blocked_questionable", 0) + 1
-                selection.shadows += [d.model_copy(update={"stealth_status": "REJECT_LOW_EDGE"}) for d in selection.picks]
+                selection.shadows += [d.model_copy(update={"stealth_status": "REJECT_LOW_EDGE", "shadow_reason": "questionable"})
+                                      for d in selection.picks]
                 selection.picks = []
             if not NBA_TOTALS_LIVE and any(d.market == "totals" for d in selection.picks):
-                selection.shadows += [d.model_copy(update={"stealth_status": "REJECT_LOW_EDGE"})
+                selection.shadows += [d.model_copy(update={"stealth_status": "REJECT_LOW_EDGE", "shadow_reason": "totals_off"})
                                       for d in selection.picks if d.market == "totals"]
                 selection.picks = [d for d in selection.picks if d.market != "totals"]
                 selection.notes.append("NBA-total endast skuggspel (ingen bevisad förmåga, se NBA_TOTALS_LIVE).")

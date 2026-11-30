@@ -60,6 +60,8 @@ class DecisionResult(BaseModel):
     start_time: Optional[str] = None      # matchstart, UTC ISO
     is_main_line: bool = True
     analysis: dict = Field(default_factory=dict)   # underlag för sajtens analysvy (serier, priser ...)
+    # Etapp 4: satt bara på skuggspel - low_edge | questionable | totals_off | match_block
+    shadow_reason: Optional[str] = None
 
 
 def _build_key_factors(diagnostics: dict[str, KeyFactor]) -> list[str]:

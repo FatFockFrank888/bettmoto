@@ -150,6 +150,18 @@ class LiveScore:
     away_score: Optional[int]
     home_logo: Optional[str]           # bara NBA - ESPN:s CDN, verifierat 2026-11-30 (200 OK)
     away_logo: Optional[str]
+    # Etapp 4 (matchvy): starttid (UTC ISO) och poäng per period (NBA: quarter/OT) eller games per
+    # set (tennis) ur ESPN:s competitor.linescores - tomma när ESPN inte har dem än.
+    start_time: Optional[str] = None
+    home_lines: tuple[int, ...] = ()
+    away_lines: tuple[int, ...] = ()
+
+
+# Livescore-fönster (etapp 4): kommande matcher upp till PRE_AHEAD fram, avslutade bara om de
+# startade inom POST_KEEP (en NBA-match tar ~2.5 h -> avslutad senast ~6.5 h sedan). Utan gränsen
+# visade tennis hela turneringsveckans matcher (ESPN:s tennis-scoreboard listar alla rundor).
+LIVE_PRE_AHEAD = timedelta(hours=24)
+LIVE_POST_KEEP = timedelta(hours=9)
 
 
 _NBA_LOGO_URL = "https://a.espncdn.com/i/teamlogos/nba/500/{abbr}.png"
@@ -161,15 +173,16 @@ def nba_logo_url(espn_abbr: Optional[str]) -> Optional[str]:
 
 
 def fetch_live_scores(sport: Sport, now: datetime, fetch: FetchJson = http_get_json) -> list[LiveScore]:
-    """Matcher som PÅGÅR ("in") eller NYSS avslutats ("post") just nu - för livescore i
-    gränssnittet (FAS: interface/overlay), INTE för gradering (grader.py har sin egen
-    avslutad-matchs-skanning över ett längre lookback-fönster). Skannar "igår" + "idag" (UTC) -
-    en pågående NBA-nattmatch i US Eastern Time kan ha startat föregående UTC-dag."""
+    """Matcher som PÅGÅR ("in"), startar inom LIVE_PRE_AHEAD ("pre") eller NYSS avslutats ("post",
+    startade inom LIVE_POST_KEEP) - för livescore och matchvyn i gränssnittet, INTE för gradering
+    (grader.py har sin egen avslutad-matchs-skanning). Skannar igår/idag/imorgon (ESPN:s datum är
+    amerikanska - en NBA-nattmatch ligger på föregående dag). Matcher utan tolkbar starttid tas bara
+    med om de pågår (gissa aldrig om en "post"/"pre" ligger i fönstret)."""
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("`now` måste vara tidszonsmedveten (UTC).")
     out: list[LiveScore] = []
     seen_ids: set[str] = set()
-    for day in (now - timedelta(days=1), now):
+    for day in (now - timedelta(days=1), now, now + timedelta(days=1)):
         ymd = day.strftime("%Y%m%d")
         url = NBA_SCOREBOARD.format(ymd=ymd) if sport == "nba" else TENNIS_SCOREBOARD.format(tour=sport, ymd=ymd)
         data = fetch(url)
@@ -179,16 +192,49 @@ def fetch_live_scores(sport: Sport, now: datetime, fetch: FetchJson = http_get_j
         for event in data.get("events") or []:
             for comp in _iter_match_competitions(sport, event):
                 parsed = _parse_live_score(sport, event, comp)
-                if parsed is not None and parsed.event_id not in seen_ids:
+                if parsed is not None and parsed.event_id not in seen_ids and _in_live_window(parsed, now):
                     seen_ids.add(parsed.event_id)
                     out.append(parsed)
     return out
 
 
+def _in_live_window(s: LiveScore, now: datetime) -> bool:
+    if s.status_state == "in":
+        return True
+    try:
+        start = datetime.fromisoformat(str(s.start_time).replace("Z", "+00:00")) if s.start_time else None
+    except ValueError:
+        start = None
+    if start is None or start.tzinfo is None:
+        return False
+    if s.status_state == "pre":
+        return now - timedelta(hours=1) <= start <= now + LIVE_PRE_AHEAD
+    return now - LIVE_POST_KEEP <= start <= now
+
+
+def _linescores(c: dict) -> tuple[int, ...]:
+    out: list[int] = []
+    for ls in c.get("linescores") or []:
+        v = ls.get("value") if isinstance(ls, dict) else None
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            out.append(int(v))
+    return tuple(out)
+
+
+def _sets_won(me: dict, other: dict) -> Optional[int]:
+    """Tennis: ESPN:s competitor.score saknas - vunna set räknas ur linescores (winner-flaggan per
+    set, verifierad i riktiga svar). Pågående set (ingen vinnare än) räknas inte."""
+    mine, theirs = me.get("linescores") or [], other.get("linescores") or []
+    if not mine:
+        return None
+    return sum(1 for i, ls in enumerate(mine) if isinstance(ls, dict) and ls.get("winner") is True
+               and not (i < len(theirs) and isinstance(theirs[i], dict) and theirs[i].get("winner") is True))
+
+
 def _parse_live_score(sport: Sport, event: dict, comp: dict) -> Optional[LiveScore]:
     status = comp.get("status") or {}
     state = ((status.get("type")) or {}).get("state")
-    if state not in ("in", "post"):
+    if state not in ("in", "post", "pre"):
         return None
     competitors = comp.get("competitors") or []
     if len(competitors) != 2 or not all(isinstance(c, dict) for c in competitors):
@@ -222,12 +268,19 @@ def _parse_live_score(sport: Sport, event: dict, comp: dict) -> Optional[LiveSco
     if home_name is None or away_name is None or cid is None:
         return None
     period = status.get("period")
+    if sport == "nba":
+        home_score, away_score = (_score(home), _score(away)) if state != "pre" else (None, None)
+    else:
+        home_score, away_score = ((_sets_won(home, away), _sets_won(away, home)) if (home.get("linescores") or away.get("linescores"))
+                                  else (_score(home), _score(away))) if state != "pre" else (None, None)
     return LiveScore(
         event_id=str(cid), sport=sport, status_state=state,
         period=period if isinstance(period, int) else None,
         display_clock=status.get("displayClock"),
-        home_name=home_name, away_name=away_name, home_score=_score(home), away_score=_score(away),
+        home_name=home_name, away_name=away_name, home_score=home_score, away_score=away_score,
         home_logo=_logo(home), away_logo=_logo(away),
+        start_time=comp.get("date") or comp.get("startDate") or event.get("date"),
+        home_lines=_linescores(home) if state != "pre" else (), away_lines=_linescores(away) if state != "pre" else (),
     )
 
 

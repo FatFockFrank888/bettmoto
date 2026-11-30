@@ -109,8 +109,9 @@ def test_select_bets_main_line_anomaly_blocks_dimension_and_shadow_fallback():
 
 def test_select_bets_anomaly_on_side_main_line_blocks_totals_pick_too():
     """Verkligt fall (live-torrkörning 2026-11-30, Wizards-Hornets): sidan 35.7 % 'edge' på
-    huvudlinjen, totalen 10.4 % PASS - inget riktigt spel i matchen, totalen blir bara skuggspel
-    om den hade varit en nära-miss (PASS räknas inte som skugga)."""
+    huvudlinjen, totalen 10.4 % PASS - inget riktigt spel i matchen. Etapp 4: den stoppade PASS-
+    kandidaten spåras som skuggspel med skälet match_block (så att spärren kan utvärderas), inte
+    nära-missen - aldrig båda i samma dimension."""
     ds = [
         _decision(market="h2h", selection="Washington Wizards", edge_pct=35.7, stealth_status="REJECT_ANOMALY", stake_sek=0),
         _decision(market="totals", selection="Under 214.5", edge_pct=10.4, model_prob=0.58),
@@ -119,7 +120,31 @@ def test_select_bets_anomaly_on_side_main_line_blocks_totals_pick_too():
     ]
     sel = bsel.select_bets(ds)
     assert sel.picks == []
-    assert [d.selection for d in sel.shadows] == ["Under 208.5"]
+    assert [(d.selection, d.stealth_status, d.shadow_reason) for d in sel.shadows] == [
+        ("Under 214.5", "REJECT_LOW_EDGE", "match_block")]
+
+
+def test_shadow_reasons_low_edge_and_persisted(tmp_path):
+    """Skälet följer med hela vägen till databasen; ett skuggspel som senare blir PASS tappar det."""
+    from src.database.db_manager import DatabaseManager
+    from src.sheets_sync.webhook_sender import record_shadow
+    ds = [_decision(market="h2h", selection="A", edge_pct=2.5, stealth_status="REJECT_LOW_EDGE", stake_sek=0)]
+    sel = bsel.select_bets(ds)
+    assert [d.shadow_reason for d in sel.shadows] == ["low_edge"]
+    db = DatabaseManager(tmp_path / "t.db"); db.init_schema()
+    assert record_shadow(sel.shadows[0], db) == "SHADOW"
+    row = db.get_bets_for_match(sel.shadows[0].match_id)[0]
+    assert row["shadow_reason"] == "low_edge" and row["status"] == "SHADOW"
+    blocked = _decision(market="totals", selection="Over 220.5", edge_pct=6.0, match_id="m2").model_copy(
+        update={"stealth_status": "REJECT_LOW_EDGE", "shadow_reason": "totals_off"})
+    assert record_shadow(blocked, db) == "SHADOW"
+    assert db.get_bets_for_match("m2")[0]["shadow_reason"] == "totals_off"
+    d = sel.shadows[0]
+    assert db.promote_shadow_to_suggestion(
+        match_id=d.match_id, market=d.market, selection=d.selection, odds=d.odds, no_vig_prob=d.no_vig_prob,
+        model_prob=d.model_prob, edge_pct=4.0, stake_sek=100, key_factors=[], risk_flags=[], bookmaker=None,
+        min_odds=None, p_push=0.0, analysis=None)
+    assert db.get_bets_for_match(d.match_id)[0]["shadow_reason"] is None
 
 
 def test_select_bets_no_shadow_for_negative_edge():
@@ -205,8 +230,8 @@ def test_telegram_text_contains_everything_needed_to_place_the_bet():
         assert part in txt
     tennis = format_suggestion_text(_decision(sport="tennis", market="totals", selection="Over 21.5", line=21.5))
     assert "Totalt: Over 21.5 games" in tennis
-    assert "📊 Analys: https://fatfockfrank888.github.io/bettmoto/?sport=tennis#analys" in tennis
-    assert "?sport=nba#analys" in txt
+    assert "📊 Analys: https://fatfockfrank888.github.io/bettmoto/?sport=tennis&m=m1#analys" in tennis
+    assert "?sport=nba&m=m1#analys" in txt
 
 
 # ================================================================ grader

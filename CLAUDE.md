@@ -270,6 +270,23 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
 - Sajten: `sw.js` hämtar med `cache: "no-cache"` (förbi GitHub Pages max-age=600); direktlänkar
   `?sport=nba|tennis#spel|analys|bokforing|skugga`. Telegram-förslagen har en "📊 Analys"-länk dit.
 
+## 15. ETAPP 4: MATCHVY, LIVESCORE, SKÄL PER SKUGGSPEL (2026-11-30)
+- **Matchvy** (tryck på en livescore-match eller "📊 Matchvy" på ett spelkort, direktlänk `?match=<id>`):
+  NBA hämtar ESPN:s `summary?event=<id>` DIREKT i webbläsaren (öppen CORS `*`, max-age 2 s,
+  verifierat live) - perioder, lagstatistik, box score per spelare, matchens bästa; före match
+  säsongssnitt, skador, senaste fem, inbördes. Uppdateras var 30:e s medan matchen pågår. Tennis:
+  ESPN har INGEN matchstatistik (summary ger 400, competitor.statistics tom - verifierat), så
+  vyn visar set-games ur livescoren + spelarprofil ur vår egen databas (Elo per underlag,
+  serve/retur, form), fuzzy-matchad (>= 88 %), okänd spelare = inga värden.
+- **Livescore**: pågående, kommande (<= 24 h) och avslutade (start inom 9 h, hopfällda); skannar
+  igår/idag/imorgon. Tennis: bara matcher vi har spel/skuggspel på (ESPN listar hela turnerings-
+  veckan) och vunna set räknas ur linescores (competitor.score saknas för tennis).
+- **Skuggspel har ett skäl** (`analyzed_matches.shadow_reason`): low_edge | questionable |
+  totals_off | match_block. Matchspärren gör nu bästa PASS i en dimension utan anomali till ett
+  skuggspel (match_block) i stället för att tappa det. Skuggbokföringen visas per skäl - varje
+  spärr kan utvärderas för sig. Äldre skuggspel = "Okänt skäl" (inget i efterhand gissat).
+- Telegram-länken: `?sport=<sport>&m=<match_id>#analys` markerar rätt analyskort.
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.

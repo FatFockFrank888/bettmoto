@@ -118,3 +118,40 @@ def test_build_site_copies_pwa_files_with_unique_build_id(tmp_path):
     assert {i["sizes"] for i in manifest["icons"]} == {"192x192", "512x512"}
     html = (out / "index.html").read_text(encoding="utf-8")
     assert 'rel="manifest"' in html and 'serviceWorker' in html
+
+
+def _tennis_comp(cid: str, a: str, b: str) -> dict:
+    return {"id": cid, "date": "2026-11-30T01:30Z", "status": {"period": 2, "type": {"state": "in"}},
+            "competitors": [
+                {"id": "1", "athlete": {"displayName": a}, "linescores": [{"value": 6.0, "winner": True}, {"value": 2.0}]},
+                {"id": "2", "athlete": {"displayName": b}, "linescores": [{"value": 4.0, "winner": False}, {"value": 3.0}]},
+            ]}
+
+
+def test_tennis_live_only_our_matches_with_sets_and_profiles(tmp_path):
+    """Etapp 4: tennisens livescore visar bara matcher vi har spel/skuggspel på, med set-games; spelarna
+    får en profil ur vår egen databas (fuzzy-matchad), okända spelare får ingen (aldrig gissad)."""
+    db = DatabaseManager(tmp_path / "db.sqlite"); db.init_schema()
+    db.upsert_tennis_players([{"player_id": "ATP_1", "tour": "ATP", "full_name": "Jannik Sinner",
+                               "normalized_name": "jannik sinner", "hand": "R", "elo_overall": 2150.0, "elo_hard": 2190.0}])
+    db.insert_analyzed_match(match_id="t1", sport="tennis", match_name="Jannik Sinner – Okänd Spelare", market="h2h",
+                             selection="Jannik Sinner", odds=1.5, no_vig_prob=0.62, model_prob=0.66, edge_pct=4.0,
+                             stake_sek=100.0, status="SHADOW", is_shadow=True, shadow_reason="low_edge",
+                             analysis={"participants": [{"name": "Jannik Sinner"}, {"name": "Okänd Spelare"}]})
+
+    def fetch(url: str) -> Optional[dict]:
+        if url == ef.TENNIS_SCOREBOARD.format(tour="atp", ymd=NOW.strftime("%Y%m%d")):
+            return {"events": [{"groupings": [{"grouping": {"slug": "mens-singles"}, "competitions": [
+                _tennis_comp("t1", "Jannik Sinner", "Okänd Spelare"), _tennis_comp("t9", "X", "Y")]}]}]}
+        return {"events": []}
+
+    build_site(db, tmp_path / "site", now=NOW, web_src=tmp_path / "none", fetch=fetch)
+    data = json.loads((tmp_path / "site" / "tennis" / "data.json").read_text(encoding="utf-8"))
+    assert [s["event_id"] for s in data["live"]] == ["t1"]
+    live = data["live"][0]
+    assert (live["home_score"], live["away_score"], live["home_lines"], live["away_lines"]) == (1, 0, [6, 2], [4, 3])
+    assert set(data["players"]) == {"Jannik Sinner"}
+    assert data["players"]["Jannik Sinner"]["elo_hard"] == 2190.0
+    assert data["shadow"][0]["shadow_reason"] == "low_edge"
+    assert set(data["shadow_by_reason"]) == {"low_edge", "questionable", "totals_off", "match_block", "unknown"}
+    assert data["shadow_by_reason"]["low_edge"]["n"] == 0   # inget avgjort än

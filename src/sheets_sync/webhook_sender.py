@@ -140,6 +140,7 @@ def record_shadow(decision: DecisionResult, db: DatabaseManager) -> str:
         key_factors=decision.key_factors, risk_flags=decision.risk_flags,
         line=decision.line, pick=decision.pick, bookmaker=decision.bookmaker, min_odds=decision.min_odds,
         p_push=decision.p_push, is_shadow=True, start_time=decision.start_time, analysis=decision.analysis,
+        shadow_reason=decision.shadow_reason or "low_edge",
     )
     return "SHADOW" if inserted else "DUPLICATE"
 

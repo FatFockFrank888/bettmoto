@@ -14,10 +14,12 @@ NOW = datetime(2026, 11, 30, 3, 0, tzinfo=timezone.utc)
 
 def _nba_event(event_id: str, state: str, period: int = 3, clock: str = "5:12 - 3rd",
                home_score: object = "99", away_score: object = "101",
-               home_abbr: str = "BOS", away_abbr: str = "LAL") -> dict:
+               home_abbr: str = "BOS", away_abbr: str = "LAL", start: object = "default") -> dict:
+    if start == "default":
+        start = (NOW - timedelta(hours=2)).isoformat().replace("+00:00", "Z")
     return {
         "competitions": [{
-            "id": event_id,
+            "id": event_id, "date": start,
             "status": {"period": period, "displayClock": clock, "type": {"state": state}},
             "competitors": [
                 {"id": "1", "homeAway": "home", "score": home_score,
@@ -29,18 +31,26 @@ def _nba_event(event_id: str, state: str, period: int = 3, clock: str = "5:12 - 
     }
 
 
-def test_fetch_live_scores_includes_in_and_post_excludes_pre():
+def test_fetch_live_scores_window_in_pre_and_recent_post_only():
+    """Etapp 4: pågående alltid; kommande inom 24 h; avslutade bara om de startade inom 9 h;
+    utan tolkbar starttid bara om matchen pågår (gissa aldrig fönstret)."""
+    iso = lambda dt: dt.isoformat().replace("+00:00", "Z")
+
     def fetch(url: str) -> Optional[dict]:
         if ef.NBA_SCOREBOARD.format(ymd=NOW.strftime("%Y%m%d")) == url:
             return {"events": [
-                _nba_event("1", "in"),
-                _nba_event("2", "post"),
-                _nba_event("3", "pre"),
+                _nba_event("1", "in", start=None),
+                _nba_event("2", "post", start=iso(NOW - timedelta(hours=3))),
+                _nba_event("3", "pre", start=iso(NOW + timedelta(hours=5))),
+                _nba_event("4", "post", start=iso(NOW - timedelta(hours=14))),     # för gammal
+                _nba_event("5", "pre", start=iso(NOW + timedelta(hours=30))),      # för långt fram
+                _nba_event("6", "post", start=None),                               # okänd tid
             ]}
         return {"events": []}
 
-    out = ef.fetch_live_scores("nba", NOW, fetch=fetch)
-    assert {s.event_id for s in out} == {"1", "2"}
+    out = {s.event_id: s for s in ef.fetch_live_scores("nba", NOW, fetch=fetch)}
+    assert set(out) == {"1", "2", "3"}
+    assert out["3"].home_score is None and out["3"].home_lines == ()   # inga poäng före start
 
 
 def test_fetch_live_scores_parses_fields_and_nba_logo():
@@ -69,7 +79,7 @@ def test_fetch_live_scores_deduplicates_across_yesterday_and_today():
         return {"events": [_nba_event("1", "in")]}
 
     out = ef.fetch_live_scores("nba", NOW, fetch=fetch)
-    assert len(calls) == 2   # igår + idag anropade
+    assert len(calls) == 3   # igår + idag + imorgon anropade (ESPN:s datum är amerikanska)
     assert [s.event_id for s in out] == ["1"]   # men deduplicerat
 
 
@@ -113,3 +123,25 @@ def test_fetch_live_scores_tolerates_malformed_competitor_without_crashing():
 
     out = ef.fetch_live_scores("nba", NOW, fetch=fetch)
     assert out == []
+
+
+def test_tennis_sets_won_and_games_per_set_from_linescores():
+    """Riktig ESPN-struktur (verifierad 2026-11-30): competitor.score saknas för tennis, varje set har
+    value (games) och winner. Pågående set räknas inte som vunnet."""
+    def fetch(url: str) -> Optional[dict]:
+        if ef.TENNIS_SCOREBOARD.format(tour="wta", ymd=NOW.strftime("%Y%m%d")) == url:
+            return {"events": [{"groupings": [{"grouping": {"slug": "womens-singles"}, "competitions": [{
+                "id": "9", "date": "2026-11-30T01:00Z",
+                "status": {"period": 3, "type": {"state": "in"}},
+                "competitors": [
+                    {"id": "1", "athlete": {"displayName": "A"}, "linescores": [
+                        {"value": 6.0, "winner": True}, {"value": 4.0, "winner": False}, {"value": 2.0}]},
+                    {"id": "2", "athlete": {"displayName": "B"}, "linescores": [
+                        {"value": 3.0, "winner": False}, {"value": 6.0, "winner": True}, {"value": 1.0}]},
+                ]}]}]}]}
+        return {"events": []}
+
+    s = ef.fetch_live_scores("wta", NOW, fetch=fetch)[0]
+    assert (s.home_score, s.away_score) == (1, 1)
+    assert s.home_lines == (6, 4, 2) and s.away_lines == (3, 6, 1)
+    assert s.start_time == "2026-11-30T01:00Z"

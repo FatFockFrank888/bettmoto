@@ -175,6 +175,9 @@ _ANALYZED_MATCHES_MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("is_shadow", "INTEGER NOT NULL DEFAULT 0"),   # 1 = skuggspel (REJECT_LOW_EDGE, aldrig live)
     ("start_time", "TEXT"),                   # matchstart UTC ISO - förslag kan inte tas efter start
     ("analysis_json", "TEXT"),                # underlag för sajtens analysvy (senaste-10-serier m.m.)
+    # Etapp 4: VARFÖR ett skuggspel inte blev ett riktigt spel - en spärr i taget kan utvärderas:
+    # low_edge | questionable | totals_off | match_block. NULL = riktigt spel eller äldre skuggspel.
+    ("shadow_reason", "TEXT"),
 )
 
 # Spelstatusar (analyzed_matches.status):
@@ -388,19 +391,20 @@ class DatabaseManager:
         is_shadow: bool = False,
         start_time: Optional[str] = None,
         analysis: Optional[dict[str, Any]] = None,
+        shadow_reason: Optional[str] = None,
     ) -> bool:
         """Returnerar True om raden skapades, False om (match_id, market, selection) redan fanns."""
         with self.connect() as conn:
             cur = conn.execute(
                 "INSERT OR IGNORE INTO analyzed_matches (match_id, sport, match_name, market, selection, odds, "
                 "no_vig_prob, model_prob, edge_pct, stake_sek, status, created_at, key_factors_json, risk_flags_json, "
-                "line, pick, bookmaker, min_odds, p_push, is_shadow, start_time, analysis_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "line, pick, bookmaker, min_odds, p_push, is_shadow, start_time, analysis_json, shadow_reason) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (match_id, sport, match_name, market, selection, odds, no_vig_prob, model_prob,
                  edge_pct, stake_sek, status, utc_now_iso(),
                  json.dumps(key_factors or []), json.dumps(risk_flags or []),
                  line, pick, bookmaker, min_odds, p_push, 1 if is_shadow else 0, start_time,
-                 json.dumps(analysis) if analysis is not None else None),
+                 json.dumps(analysis) if analysis is not None else None, shadow_reason),
             )
             return cur.rowcount == 1
 
@@ -416,7 +420,7 @@ class DatabaseManager:
             cur = conn.execute(
                 "UPDATE analyzed_matches SET is_shadow = 0, status = 'SUGGESTED', odds = ?, no_vig_prob = ?, "
                 "model_prob = ?, edge_pct = ?, stake_sek = ?, key_factors_json = ?, risk_flags_json = ?, "
-                "bookmaker = ?, min_odds = ?, p_push = ?, analysis_json = ?, created_at = ? "
+                "bookmaker = ?, min_odds = ?, p_push = ?, analysis_json = ?, created_at = ?, shadow_reason = NULL "
                 "WHERE match_id = ? AND market = ? AND selection = ? AND is_shadow = 1 AND status = 'SHADOW'",
                 (odds, no_vig_prob, model_prob, edge_pct, stake_sek, json.dumps(key_factors), json.dumps(risk_flags),
                  bookmaker, min_odds, p_push, json.dumps(analysis) if analysis is not None else None, utc_now_iso(),
