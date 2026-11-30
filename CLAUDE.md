@@ -87,6 +87,33 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
 - Interface/overlay/livescore-delen (hur botten visas/körs "live in action") designas och byggs
   stegvis i en separat omgång - INTE en del av Fas 6.
 
+## 6. FAS 7 (GITHUB ACTIONS, OBEVAKAD DRIFT, 2026-11-30)
+- **Publikt repo**: `FatFockFrank888/bettmoto` (måste vara publikt för garanterat gratis körning
+  ofta nog - GitHub Actions gratisnivå är annars 2000 min/månad för privata repon, vilket ett
+  30-minutersschema skulle spränga). Beslut godkänt av användaren explicit (botten måste köra
+  även när hens dator är av/i viloläge, annars hade Windows Task Scheduler räckt).
+- **Databasen committas ALDRIG till git** - den innehåller användarens riktiga bet-historia, och
+  skulle då exponeras publikt. Persisteras istället via GitHub Actions' egen, PRIVATA cache
+  (`actions/cache`, nyckel `bettmoto-db-<run_id>` + `restore-keys: bettmoto-db-`) mellan
+  körningar. Enda undantaget som committas är en ofarlig tidsstämpel (`data/last_run.txt`) en
+  gång/dag - håller schemat vid liv (GitHub pausar annars schema efter 60 dagars repo-inaktivitet).
+- **Två workflows** (`.github/workflows/`), delad `concurrency`-grupp `bettmoto-run` (förhindrar
+  att två körningar race:ar om samma cache-nyckel):
+  - `live-and-grade.yml` - var 30 min (`7,37 * * * *`, offset från :00/:30 enligt GitHubs egen
+    rekommendation mot köbildning) - kör `--mode live` sedan `--mode grade`.
+  - `update-db.yml` - dagligen (`13 6 * * *`) - kör `--mode update-db`, committar heartbeat.
+- Alla hemligheter (`BANKROLL_SEK`, `GOOGLE_SHEETS_WEBHOOK_URL`, `WEBHOOK_SHARED_SECRET`,
+  `THE_ODDS_API_KEY`, `LIVE_TENNIS_API`, `STAT_API_KEY`) som krypterade GitHub Secrets.
+  `ANTHROPIC_API_KEY` är INTE med (används inte av main.py, håller sig till FAS 1-beslutet).
+- Live-verifierat end-to-end 2026-11-30: update-db-körning sparade riktig data i cachen (598 ATP +
+  549 WTA-spelare, turneringsunderlag, NBA-ligasnitt), en efterföljande live-and-grade-körning
+  läste tillbaka EXAKT samma data (`Cache hit`) och producerade samma analysresultat som en
+  identisk lokal körning gjorde tidigare samma dag - cachen fungerar korrekt, inte bara teoretiskt.
+- **Dokumenterad, accepterad risk**: GitHubs cache är "best effort" och kan i sällan
+  förekommande fall (kräver 7 dagars total inaktivitet eller att 10GB-gränsen nås - orealistiskt
+  vid 30-minutersschema och en ~350KB-stor databas) nollställas, vilket då skulle kunna ge en
+  redan skickad match en ny NEW_BET-rad i Sheets. Låg sannolikhet, inte byggd bort denna omgång.
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.
