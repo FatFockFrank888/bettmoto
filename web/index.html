@@ -518,6 +518,11 @@ document.getElementById("tabs").addEventListener("click", ev => {
 });
 document.querySelectorAll("#sport-pill button").forEach(x => x.classList.toggle("active", x.dataset.sport === sport));
 showView(view);
+// Är appen redan öppen när en direktlänk följs ändras bara #-delen (ingen omladdning) - byt flik då också.
+window.addEventListener("hashchange", () => {
+  const v = location.hash.slice(1);
+  if (VIEWS.includes(v) && v !== view) showView(v);
+});
 load();
 setInterval(load, REFRESH_MS);
 
