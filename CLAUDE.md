@@ -482,6 +482,18 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   statistiken i produktion är ~6 månader gammal; ESPN-resultaten uppdaterar bara Elo. Måste lösas före
   säsongsstarten (steg 2).
 
+## 26. TENNISSTEG 2: OMBYGGD MODELL MOT PINNACLE (2026-12-01) - GAPET MER ÄN HALVERAT, INGEN FÖRDEL
+- Testbädd `src/backtest/tennis_harness.py` (betyg uppdateras match för match, samma 37 470 matcher och
+  odds som steg 1), körs med `scripts/tennis_step2.py --tour atp|wta`. Allt valt på 2016-19, prövat 2020-25.
+- Elo med Challenger/kval (ATP) resp. kval/ITF (WTA), segermarginal (games-andel) och uppehålls-K;
+  serve/retur-betyg korrigerade för motståndet (online-logistisk på servepoäng, totalt + underlag) ->
+  exakt Markov; kombination med logistiska vikter skattade ur data.
+- Test 2020-25, fördel mot Pinnacle (log-loss): ATP dagens -0.033 -> Elo -0.020, serve/retur -0.024,
+  kombination -0.016 ± 0.003; WTA -0.033 -> Elo -0.016, serve/retur -0.024, kombination -0.013 ± 0.003.
+  Blandningsvikt mot Pinnacle = 0.0 för båda: modellen tillför ingen information som stängningen saknar.
+  Spelens värde mot Pinnacle fortfarande ca -6 %. Produktionsmodellen är INTE utbytt (tennis är spärrad
+  till skuggläge, TENNIS_LIVE_MARKETS tom); den ombyggda varianten finns i testbädden om vi går vidare.
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.
