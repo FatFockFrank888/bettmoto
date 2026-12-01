@@ -18,7 +18,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from src.data_fetchers.kambi_odds import MarketLine, _get
+from urllib.parse import urlencode
+
+from src.data_fetchers.kambi_odds import BASES, MarketLine, _get
 from src.data_fetchers.references import devig_power, name_score
 from src.utils.math_utils import devig_multiplicative
 from src.utils.net_utils import http_get_json
@@ -125,7 +127,10 @@ def fetch_lines(ev: FootballEvent, offerings: tuple[str, ...] = OFFERINGS, fetch
     """Alla 1X2-, AH- och totallinjer för matchen över bolagen. Tom lista = inga priser."""
     groups: dict[tuple, dict[str, tuple[float, float, bool]]] = {}
     for off in offerings:
-        raw = _get(off, f"betoffer/event/{ev.event_id}.json", {"includeParticipants": "true"}, fetch)
+        # Bara Kambis huvudserver: ett bolag som inte erbjuder matchen svarar 404 där, och reservservern
+        # (kambicdn.org) är onåbar från GitHub - varje sådant anrop kostade 3 x 30 s (verifierat 2026-12-01).
+        raw = fetch(f"{BASES[0]}/{off}/betoffer/event/{ev.event_id}.json?"
+                    + urlencode({"lang": "en_GB", "market": "SE", "includeParticipants": "true"}))
         if not raw:
             continue
         for market, side, line, odds, main, p in parse_offers(raw, ev.home, ev.away):
