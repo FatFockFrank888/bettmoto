@@ -542,12 +542,27 @@ class RefBook:
 
 # ---------------------------------------------------------------- takt (Smarkets svarar 429 vid täta anrop)
 _LAST_CALL: dict[str, float] = {}
+# Brytare: en värd som fortsätter svara 429 efter omförsöken stängs av resten av körningen (från GitHubs
+# delade adresser kan Smarkets strypa hårt - varje anrop kostade då ~9 s väntan).
+_BLOCKED: set[str] = set()
+CALL_SECONDS: dict[str, float] = {}
 MIN_INTERVAL = {"api.smarkets.com": 0.5}
 
 
 def paced_json(url: str, params: Optional[dict] = None, headers: Optional[dict] = None) -> Optional[object]:
     import time
     host = url.split("/")[2]
+    if host in _BLOCKED:
+        return None
+    t_start = time.time()
+    try:
+        return _paced_once(url, host, params, headers)
+    finally:
+        CALL_SECONDS[host] = CALL_SECONDS.get(host, 0.0) + time.time() - t_start
+
+
+def _paced_once(url: str, host: str, params: Optional[dict], headers: Optional[dict]) -> Optional[object]:
+    import time
     for attempt in range(3):
         wait = MIN_INTERVAL.get(host, 0.0) - (time.time() - _LAST_CALL.get(host, 0.0))
         if wait > 0:
@@ -562,6 +577,10 @@ def paced_json(url: str, params: Optional[dict] = None, headers: Optional[dict] 
         if r.status_code == 429 and attempt < 2:
             time.sleep(3.0 * (attempt + 1))
             continue
+        if r.status_code == 429:
+            _BLOCKED.add(host)
+            log.warning("Referens %s: strypt (429) - avstängd resten av körningen.", host)
+            return None
         if r.status_code != 200:
             log.warning("Referens %s: HTTP %s", url.split("?")[0], r.status_code)
             return None

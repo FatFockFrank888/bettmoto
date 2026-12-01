@@ -367,6 +367,10 @@ def collect(db: DatabaseManager, now: Optional[datetime] = None, book: Optional[
         timing[sport] = round(time.monotonic() - t_sport, 1)
     total["sources"] = dict(book.status)
     total["seconds"] = timing
+    from src.data_fetchers import references as _refs
+    total["http_seconds"] = {h: round(v, 1) for h, v in _refs.CALL_SECONDS.items()}
+    if _refs._BLOCKED:
+        total["blocked"] = sorted(_refs._BLOCKED)
     if ctx:
         total["live_markets"] = sorted(ctx.live)
         total["weights"] = {s: round(v, 3) for s, v in ctx.weights.items()}
@@ -399,7 +403,9 @@ def _collect_soccer(db: DatabaseManager, book: RefBook, now: datetime, ctx: Opti
             total["soccer_budget_stop"] = total.get("soccer_budget_stop", 0) + 1
             continue
         try:
+            t1 = time.monotonic()
             lines = kf.fetch_lines(ev)
+            total["soccer_kambi_s"] = round(total.get("soccer_kambi_s", 0) + time.monotonic() - t1, 1)
             if not lines:
                 continue
             c = record_match(db, book, "soccer", f"k{ev.event_id}", f"{ev.home} – {ev.away}", ev.home, ev.away,
