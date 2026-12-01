@@ -576,8 +576,11 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   (429): en brytare stänger av värden resten av körningen. Tidsbudget 180 s för fotbollen (närmast
   avspark först). Efter rättningen: live-steget 2.9 min, fotbollen 58 s (63 matcher), motorn loggar
   sekunder per sport och per källa.
-- **Kvar före riktiga fotbollspengar**: Code.gs routar allt som inte är nba/props till TENNIS-arket -
-  NHL- och fotbollsspel hamnar där i Sheets tills egna ark finns (databasen och sajten är rätt).
+- **Sheets (2026-12-01)**: egna ark "BettMoto – NHL" (`1E63gzQ_n-38BNajZW_sXio05cj6s-enbbVa7-rPFkRg`,
+  med Props-flikarna för NHL-props) och "BettMoto – Fotboll" (`1QnTGUKtzXo5h8asrrn-17cRB2BQvclNbdHHwI6IZIJE`) -
+  Drive-kopior av NBA-arket (en filkopia behåller diagrammen, till skillnad från att kopiera flikar),
+  datarader tömda, rubriker bytta. Code.gs routar via tabellen `ROUTES` per sport (nba, props, tennis, nhl,
+  nhlprops, soccer); en okänd sport avvisas (`unknown_sport`) i stället för att hamna i tennisarket.
 
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.

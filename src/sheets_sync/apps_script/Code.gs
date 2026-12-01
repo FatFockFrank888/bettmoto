@@ -29,6 +29,20 @@
 
 const TENNIS_SHEET_ID = "1Broiw-tUy4sCJxi5ftYA5o_0yNfo-C806gW0Xg0RYrU";
 const NBA_SHEET_ID = "1YuQwUC-8PrSOCl-IdrPCtJezb6mY1-fGJvxBWaOljJ8";
+// Konsensusmotorn (2026-12-01): egna ark för NHL (+ NHL-props) och fotboll - kopior av NBA-arket.
+const NHL_SHEET_ID = "1E63gzQ_n-38BNajZW_sXio05cj6s-enbbVa7-rPFkRg";
+const FOOTBALL_SHEET_ID = "1QnTGUKtzXo5h8asrrn-17cRB2BQvclNbdHHwI6IZIJE";
+
+// sport -> [ark, flik för dina spel, flik för modellens rekommendationer]. En okänd sport avvisas
+// (förr hamnade allt som inte var NBA/props i tennisarket).
+const ROUTES = {
+  nba:      [NBA_SHEET_ID, "Bets", "Rekommenderade"],
+  props:    [NBA_SHEET_ID, "Props", "PropsRekommenderade"],
+  tennis:   [TENNIS_SHEET_ID, "Bets", "Rekommenderade"],
+  nhl:      [NHL_SHEET_ID, "Bets", "Rekommenderade"],
+  nhlprops: [NHL_SHEET_ID, "Props", "PropsRekommenderade"],
+  soccer:   [FOOTBALL_SHEET_ID, "Bets", "Rekommenderade"],
+};
 const TELEGRAM_CHAT_ID = "8661720490";
 
 function _prop(name) {
@@ -77,19 +91,20 @@ function doPost(e) {
 
     // Modellens bokföring (2026-12-01): ALLA rekommenderade spel, tagna eller inte, på en egen flik -
     // skild från användarens personliga bokföring ("Bets"). Se src/sheets_sync/suggestion_sync.py.
+    const route = ROUTES[body.sport];
+    if (!route) {
+      return _json({ok: false, error: "unknown_sport"});
+    }
     if (body.action === "SUGGESTION_UPSERT") {
-      const ssR = SpreadsheetApp.openById((body.sport === "nba" || body.sport === "props") ? NBA_SHEET_ID : TENNIS_SHEET_ID);
-      const recSheet = ssR.getSheetByName(body.sport === "props" ? "PropsRekommenderade" : "Rekommenderade");
+      const recSheet = SpreadsheetApp.openById(route[0]).getSheetByName(route[2]);
       if (!recSheet) {
         return _json({ok: false, error: "recommended_sheet_not_found"});
       }
       return _json({ok: true, inserted: _upsertSuggestion(recSheet, body)});
     }
 
-    // Player props (2026-11-30) bokförs i NBA-arket, på en egen flik "Props" med egen översikt.
-    const sheetId = (body.sport === "nba" || body.sport === "props") ? NBA_SHEET_ID : TENNIS_SHEET_ID;
-    const ss = SpreadsheetApp.openById(sheetId);
-    const betsSheet = ss.getSheetByName(body.sport === "props" ? "Props" : "Bets");
+    // Player props bokförs på en egen flik "Props" i sin sports ark (NBA resp. NHL).
+    const betsSheet = SpreadsheetApp.openById(route[0]).getSheetByName(route[1]);
     if (!betsSheet) {
       return _json({ok: false, error: "bets_sheet_not_found"});
     }
