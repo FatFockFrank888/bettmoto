@@ -608,9 +608,18 @@ def test_mode_live_tennis_forwards_telegram_credentials(tmp_path, monkeypatch):
     monkeypatch.setattr(app, "suggest_bet", lambda decision, db, telegram_token=None, telegram_chat_id=None:
                         telegram_calls.append((telegram_token, telegram_chat_id)) or "SUGGESTED")
 
+    monkeypatch.setattr(app, "TENNIS_LIVE_MARKETS", {"h2h", "spreads", "totals"})   # flödet, inte spärren, prövas här
     app.mode_live_tennis(db, bankroll_sek=10000, telegram_token="TOK", telegram_chat_id="123",
                          surface_resolver=lambda name: "hard", now=NOW)
     assert telegram_calls == [("TOK", "123")]
+    # Med spärren på (TENNIS_LIVE_MARKETS tom, som i drift): inget förslag, bara skuggspel "unvalidated".
+    telegram_calls.clear()
+    shadows = []
+    monkeypatch.setattr(app, "TENNIS_LIVE_MARKETS", set())
+    monkeypatch.setattr(app, "record_shadow", lambda d, db: shadows.append(d) or "SHADOW")
+    app.mode_live_tennis(db, bankroll_sek=10000, telegram_token="TOK", telegram_chat_id="123",
+                         surface_resolver=lambda name: "hard", now=NOW)
+    assert telegram_calls == [] and [d.shadow_reason for d in shadows] == ["unvalidated"]
 
 
 def test_mode_live_tennis_matches_correct_player_regardless_of_odds_outcome_order(tmp_path, monkeypatch):

@@ -494,6 +494,13 @@ def _count_live_tennis_call(db: DatabaseManager, now: datetime) -> None:
     db.set_setting(key, str(int(db.get_setting(key) or 0) + 1))
 
 
+# TENNIS (2026-12-01, tennissteg 1): dagens modell är SÄMRE än Pinnacles stängning i alla segment och år
+# (2016-2025, 37 470 matcher, -0.03 log-loss; spelens värde mot Pinnacle -6 %, CLAUDE.md avsnitt 25) ->
+# allt tennis blir skuggspel ("unvalidated") tills en marknad bevisats (modell mot marknad, > 2 SE på
+# >= 300 linjer, eller en ombyggd modell som slår stängningen i backtestet). Tom = allt skugga.
+TENNIS_LIVE_MARKETS: set[str] = set()
+
+
 def mode_live_tennis(
     db: DatabaseManager, bankroll_sek: float, telegram_token: Optional[str] = None,
     telegram_chat_id: Optional[str] = None,
@@ -619,8 +626,14 @@ def mode_live_tennis(
                 counts["lines_evaluated"] += len(decisions)
                 _review_open_suggestions(db, match.event_id, decisions, anomaly_block(decisions),
                                          telegram_token, telegram_chat_id, counts, offered=_offered(lines, names))
-                _record_selection(select_bets(decisions), db, telegram_token, telegram_chat_id, counts,
-                                  f"tennis {match.event_id}")
+                selection = select_bets(decisions)
+                gated = [d for d in selection.picks if d.market not in TENNIS_LIVE_MARKETS]
+                if gated:
+                    selection.shadows += [d.model_copy(update={"stealth_status": "REJECT_LOW_EDGE",
+                                                               "shadow_reason": "unvalidated"}) for d in gated]
+                    selection.picks = [d for d in selection.picks if d not in gated]
+                    selection.notes.append("Tennis endast skuggspel tills modellen slår marknaden (TENNIS_LIVE_MARKETS).")
+                _record_selection(selection, db, telegram_token, telegram_chat_id, counts, f"tennis {match.event_id}")
             except Exception:
                 # En enskild matchs oväntade fel (t.ex. ett ofullständigt API-svar) ska aldrig
                 # stoppa resten av körningen - logga och fortsätt med nästa match.
