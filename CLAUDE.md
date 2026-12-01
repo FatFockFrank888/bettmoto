@@ -569,6 +569,13 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   vinst/halv förlust (WON/LOST med halva beloppet), hel linje exakt = VOID. Ej hittad på 14 dygn = öppen.
 - Sajten: sportknappen "Fotboll" (spel, bokföring, Modellen) + panelen "Konsensusmotorn" (alla sporter:
   beslut, CLV mot Pinnacle ± SE, släppt/skugga). Linjer visas med två decimaler (2.25, aldrig 2.2).
+- **Körtid (lärdom, verifierat i GitHub 2026-12-01)**: första versionen gjorde live-körningen 13.5 min
+  (alla körningar delar kö med "Ta spelet"). Orsak: ett bolag som inte erbjuder en fotbollsmatch svarar
+  404 på Kambis huvudserver, och reservservern (kambicdn.org) är ONÅBAR från GitHub -> 3 x 30 s per
+  anrop. Fotbollens matchpriser hämtas därför bara från huvudservern. Smarkets stryper GitHubs adresser
+  (429): en brytare stänger av värden resten av körningen. Tidsbudget 180 s för fotbollen (närmast
+  avspark först). Efter rättningen: live-steget 2.9 min, fotbollen 58 s (63 matcher), motorn loggar
+  sekunder per sport och per källa.
 - **Kvar före riktiga fotbollspengar**: Code.gs routar allt som inte är nba/props till TENNIS-arket -
   NHL- och fotbollsspel hamnar där i Sheets tills egna ark finns (databasen och sajten är rätt).
 
