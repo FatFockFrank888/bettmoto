@@ -7,16 +7,19 @@ Byggs fasvis (FAS 1–7); varje fas verifieras innan nästa påbörjas.
 Om statistik, odds, biometri eller skadestatus saknas efter att alla datakällor sökts igenom:
 logga felet och avbryt analysen (`RETURN NULL`). Gissa ALDRIG.
 
-## 2. STEALTH-PROTOKOLL (anti-limitering)
-- Vi jagar INTE CLV (Closing Line Value), arbitrage eller felsatta odds. Vi slår marknaden genom djupare
-  matchup-modellering på likvida huvudmarknader (h2h, spreads, totals). Aldrig player props eller udda sidomarknader.
-- **Edge-fönster:** acceptera ENDAST spel med beräknad edge mellan 3.2 % och 11.0 %.
-  Edge > 11.0 % flaggas `REJECT_ANOMALY` (skydd mot felaktiga odds/limitering eller missad skada).
-  Edge < 3.2 % ger `REJECT_LOW_EDGE`.
-- **Insatsstorlek:** 0.20 Fractional Kelly, max 2.5 % av total bankrulle per spel.
-  Avrunda ALLTID till närmaste 50-tal SEK: `max(100, round(stake / 50) * 50)`.
-- **Devigging:** alla marknadsodds rensas från spelbolagets marginal med Multiplicative Devigging
-  (`p_i = 1/O_i`, `p_true_i = p_i / sum(p)`) innan jämförelse.
+## 2. STRATEGI OCH RISK (STEALTH-PROTOKOLLET BORTTAGET 2026-12-01 - användarens uttryckliga beslut)
+- **Bakgrund**: egna modeller slog INTE den skarpa stängningen i någon studie (fotboll, tennis, NBA-props -
+  avsnitt 24-26 + modell mot marknad). Det mätbara värdet ligger i att Kambi (Paf/Svenska Spel/ATG m.fl.)
+  är långsammare än skarpa marknader: propsbotens fotbollssidor (1X2/AH/totaler, 5-15 nov 2026) gav
+  CLV +4.15 % mot Pinnacles stängning på 104 riktiga spel (87 % slog stängningen) och +1.87 % på 809
+  skuggspel. Användaren tog därför bort stealth-förbuden: CLV/skarp referens, props och sidomarknader är
+  TILLÅTNA. Kontobegränsning är en känd, accepterad risk (hanteras praktiskt, se avsnitt 27).
+- **Kvar (riskhantering, inte stealth)**: 0.20 Fractional Kelly, max 2.5 % av bankrullen per spel,
+  avrundning `max(100, round(stake / 50) * 50)`; devig av ALLA odds före jämförelse (multiplikativ för
+  tvåvägs, Shin/power för trevägs där det skrivs). Sannolikheter ur ett FÅTAL säkra källor - en källa
+  som avviker kraftigt från de andra = datafel, inget spel (ersätter det gamla 11 %-taket).
+- Edge-golv och övriga trösklar sätts i den nya beslutsmotorn (avsnitt 27) och kan sänkas; koden
+  använder tills vidare de gamla värdena (3.2-11 %) tills motorn är byggd.
 
 ## 3. AGENT-ORKESTRERING (BESLUT 2026-11-30: GRATIS, INGET ANTHROPIC API I DRIFT)
 Ursprunglig master-spec krävde att Agent 1 och Agent 3 anropar Anthropic API (Haiku/Opus) live under
@@ -493,6 +496,16 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   Blandningsvikt mot Pinnacle = 0.0 för båda: modellen tillför ingen information som stängningen saknar.
   Spelens värde mot Pinnacle fortfarande ca -6 %. Produktionsmodellen är INTE utbytt (tennis är spärrad
   till skuggläge, TENNIS_LIVE_MARKETS tom); den ombyggda varianten finns i testbädden om vi går vidare.
+
+## 27. PLAN: KONSENSUSMOTORN (2026-12-01, PLANERAD - INTE BYGGD)
+- Skarpa referenser (gratis, verifierat live): Pinnacle (gästgränssnitt, kräver gästnyckel - som
+  propsboten), DraftKings via ESPN:s scoreboard (NBA/NHL/fotboll, öppning + stängning), Smarkets (börs,
+  öppet API), Polymarket (öppet API). Rättvist pris = viktad konsensus av deviggade källor; vikterna
+  skattas ur data. Egna modeller blandas in med en vikt som skattas ur rättade linjer (start 0).
+- Beslut: värde = Kambi-pris x rättvis sannolikhet - 1; källkontroll (minst två källor överens);
+  CLV mot Pinnacles stängning är huvudmåttet; marknader släpps/stängs automatiskt efter rullande CLV.
+- Prioritet: fotbollssidor (bevisade i propsboten) -> NBA/NHL-sidor -> tennis -> props via skarp referens.
+- Praktisk begränsningshantering: spel spridda över användarens Kambi-konton, tak per bolag och dag.
 
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
