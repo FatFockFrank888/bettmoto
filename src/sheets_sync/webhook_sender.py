@@ -74,6 +74,7 @@ def _post_succeeded(resp: Optional[dict]) -> bool:
 def suggest_bet(
     decision: DecisionResult, db: DatabaseManager, telegram_token: Optional[str] = None,
     telegram_chat_id: Optional[str] = None, telegram_post: PostFn = http_post_json,
+    engine: Optional[str] = None,
 ) -> str:
     """Returnerar 'SUGGESTED', 'DUPLICATE' eller 'NOT_PASS'. Lagrar ETT PASS-beslut lokalt som
     status='SUGGESTED' (skickas INTE till Sheets än - se moduldocstring) och pushar ett förslag
@@ -110,6 +111,8 @@ def suggest_bet(
         )
         if not inserted:
             return "DUPLICATE"
+    if engine:   # märks FÖRE Telegram - annars kan en modells prövning röra raden om något fallerar efteråt
+        db.set_engine(decision.match_id, decision.market, decision.selection, engine)
     if telegram_token and telegram_chat_id:
         from src.notifications.telegram_sender import send_suggestion
         row = db.get_match(decision.match_id, decision.market, decision.selection)

@@ -20,8 +20,11 @@ from __future__ import annotations
 import json
 import logging
 import math
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
+
+from src.agents import consensus_engine as ce
 
 from src.data_fetchers import kambi_odds as kambi
 from src.data_fetchers.references import RefBook, RefQuote
@@ -50,10 +53,94 @@ def consensus(fairs: dict[str, float]) -> Optional[float]:
     return sum(vals) / len(vals)
 
 
+@dataclass
+class EngineCtx:
+    """Fas B: vad en referensrunda behöver för att fatta riktiga beslut (None = bara skugga)."""
+    weights: dict[str, float]
+    live: set[str] = field(default_factory=set)          # släppta marknader, "sport:marknad"
+    bankroll_sek: float = 10000.0
+    telegram_token: Optional[str] = None
+    telegram_chat_id: Optional[str] = None
+
+
+def _row_key(row: dict, names: dict[str, str]) -> Optional[tuple[str, str, int]]:
+    """Ett sparat förslags (market, side, line_key) - samma nyckel som Kambi-linjen det kom från."""
+    if row["market"] == "totals":
+        side = "over" if row.get("pick") == "Over" else "under" if row.get("pick") == "Under" else None
+    else:
+        side = next((k for k, v in names.items() if v == row.get("pick")), None)
+    return None if side is None else _key(row["market"], side, row.get("line"))
+
+
+def _review_open(db: DatabaseManager, match_id: str, names: dict[str, str], lines: list,
+                 fair: dict[tuple, Optional[float]], sources: dict[tuple, dict[str, float]], ctx: EngineCtx,
+                 counts: dict) -> None:
+    """Drar tillbaka motorns öppna förslag som inte längre håller: linjen borta hos bolagen två körningar
+    i rad, minst två källor som är oense, eller värdet under WITHDRAW_VALUE. Saknade källor rör inget."""
+    from src.notifications.telegram_sender import format_withdrawal_text, send_text
+    by_key = {_key(ln.market, ln.side, ln.line): ln for ln in lines}
+    for row in db.get_bets_for_match(match_id):
+        if row["status"] != "SUGGESTED" or row.get("engine") != "konsensus":
+            continue
+        k = _row_key(row, names)
+        if k is None:
+            continue
+        ln = by_key.get(k)
+        miss_key = f"cons_missing|{match_id}|{row['market']}|{row['selection']}"
+        reason = None
+        if ln is None:
+            # Kambi stänger ofta en linje en kort stund - först två körningar i rad utan linjen räknas.
+            misses = int(db.get_setting(miss_key) or 0) + 1
+            db.set_setting(miss_key, str(misses))
+            if misses >= 2:
+                reason = "linjen finns inte längre hos Paf, Svenska Spel eller ATG"
+        elif len(sources.get(k, {})) >= 2 and not ce.agree(sources[k]):
+            # Bara VERKLIG oenighet: en källa som saknas (t.ex. Pinnacle nere) är ett dataavbrott, inget bevis.
+            reason = "de skarpa källorna är inte längre överens"
+        elif fair.get(k) is not None and ln.best_price * fair[k] - 1 < ce.WITHDRAW_VALUE:
+            reason = (f"värdet nu {100 * (ln.best_price * fair[k] - 1):+.1f} % vid odds {ln.best_price:.2f} "
+                      f"(var {row['edge_pct']:.1f} % vid {row['odds']:.2f})")
+        if ln is not None and db.get_setting(miss_key):
+            db.set_setting(miss_key, "0")
+        if reason and db.withdraw_suggestion(match_id, row["market"], row["selection"], reason):
+            counts["withdrawn"] += 1
+            log.warning("Konsensusförslag indraget: %s %s/%s - %s", match_id, row["market"], row["selection"], reason)
+            if ctx.telegram_token and ctx.telegram_chat_id:
+                try:
+                    send_text(ctx.telegram_token, ctx.telegram_chat_id, format_withdrawal_text(row, reason))
+                except Exception:
+                    log.exception("Telegram-besked om indraget konsensusförslag misslyckades (%s).", match_id)
+
+
+def _decision(sport: str, match_id: str, match_name: str, names: dict[str, str], start: Optional[str], ln,
+              p: float, fairs: dict[str, float], weights: dict[str, float], bankroll: float):
+    from src.agents.bet_selector import selection_label
+    from src.agents.decision_engine import DecisionResult
+    value = ln.best_price * p - 1
+    selection, pick = selection_label(ln, names)
+    src_txt = " · ".join(f"{SOURCE_LABEL.get(s, s)} {100 * v:.1f} %" for s, v in sorted(fairs.items()))
+    return DecisionResult(
+        match_id=match_id, sport=sport, match_name=match_name, market=ln.market, selection=selection,
+        odds=ln.best_price, no_vig_prob=ln.true_prob, model_prob=p, edge_pct=round(100 * value, 2),
+        stake_sek=ce.kelly_stake(p, ln.best_price, bankroll), stealth_status="PASS",
+        key_factors=[f"Skarp konsensus: {100 * p:.1f} %", f"Källor: {src_txt}",
+                     f"Kambi (utan marginal): {100 * ln.true_prob:.1f} %"],
+        risk_flags=[], line=ln.line, pick=pick, bookmaker=ln.best_bookmaker,
+        min_odds=round((1 + ce.VALUE_MIN) / p, 3), p_push=0.0, start_time=start, is_main_line=ln.is_main_line,
+        analysis={"engine": "konsensus", "sources": {s: round(v, 4) for s, v in fairs.items()},
+                  "weights": {s: round(weights.get(s, 0), 3) for s in fairs},
+                  "prices": [{"bookmaker": bm, "odds": pr} for bm, pr in ln.prices],
+                  "n_bookmakers": ln.n_bookmakers})
+
+
+SOURCE_LABEL = {"pinnacle": "Pinnacle", "draftkings": "DraftKings", "smarkets": "Smarkets"}
+
+
 def record_match(db: DatabaseManager, book: RefBook, sport: str, match_id: str, match_name: str,
                  name_a: str, name_b: str, start: Optional[datetime], lines: list, now: datetime,
-                 espn_id: Optional[str] = None) -> dict[str, int]:
-    """Sparar Kambi + referenser för en match och registrerar kandidater. Returnerar räknare."""
+                 espn_id: Optional[str] = None, ctx: Optional[EngineCtx] = None) -> dict[str, int]:
+    """Sparar Kambi + referenser för en match, registrerar kandidater och (fas B, ctx given) föreslår
+    spel på släppta marknader samt prövar motorns öppna förslag. Returnerar räknare."""
     refs: list[RefQuote] = book.for_match(sport, name_a, name_b, start, espn_id)
     st = start.isoformat() if start else None
     rows: list[dict[str, Any]] = []
@@ -72,34 +159,155 @@ def record_match(db: DatabaseManager, book: RefBook, sport: str, match_id: str, 
                          "side": ln.side, "line": ln.line, "is_main": ln.is_main_line, "odds": ln.best_price,
                          "fair_prob": ln.true_prob, "book": ln.best_bookmaker, "start_time": st})
     db.upsert_ref_quotes(rows, now=now)
-    counts = {"refs": len(refs), "candidates": 0, "disagree": 0, "with_ref": 0}
+    weights = ctx.weights if ctx else dict(ce.SOURCE_PRIOR)
+    # Källkontroll per marknad: huvudlinjen har minst två eniga källor inklusive Pinnacle.
+    main_ok = {ln.market for ln in lines if ln.is_main_line
+               and "pinnacle" in by_key.get(_key(ln.market, ln.side, ln.line), {})
+               and ce.agree(by_key.get(_key(ln.market, ln.side, ln.line), {}))}
+    counts = {"refs": len(refs), "candidates": 0, "disagree": 0, "with_ref": 0, "suggested": 0, "withdrawn": 0}
+    fair: dict[tuple, Optional[float]] = {}
+    best: dict[str, tuple[float, Any, float, dict]] = {}
+    best_market: dict[str, tuple[float, Any, float]] = {}
     for ln in lines:
-        fairs = by_key.get(_key(ln.market, ln.side, ln.line))
+        k = _key(ln.market, ln.side, ln.line)
+        fairs = by_key.get(k)
         if not fairs:
             continue
         counts["with_ref"] += 1
-        cons = consensus(fairs)
-        if cons is None:
-            counts["disagree"] += 1
+        p = ce.fair_prob(fairs, weights, ln.market in main_ok)
+        fair[k] = p
+        if p is None:
+            counts["disagree"] += len(fairs) >= 2
             continue
-        value = ln.best_price * cons - 1
+        value = ln.best_price * p - 1
         if REF_VALUE_MIN <= value <= REF_VALUE_MAX:
             db.upsert_ref_candidate({"match_id": match_id, "sport": sport, "market": ln.market, "side": ln.side,
                                      "line": ln.line, "match_name": match_name, "is_main": ln.is_main_line,
-                                     "odds": ln.best_price, "book": ln.best_bookmaker, "ref_fair": cons,
-                                     "sources_json": json.dumps({k: round(v, 5) for k, v in fairs.items()}),
+                                     "odds": ln.best_price, "book": ln.best_bookmaker, "ref_fair": p,
+                                     "sources_json": json.dumps({k2: round(v, 5) for k2, v in fairs.items()}),
                                      "value_pct": round(100 * value, 3), "start_time": st}, now=now)
             counts["candidates"] += 1
+        if ce.eligible(value, p, ln.is_main_line):
+            if ln.market not in best_market or value > best_market[ln.market][0]:
+                best_market[ln.market] = (value, ln, p)
+            if ctx and f"{sport}:{ln.market}" in ctx.live:
+                dim = ce.DIMENSION[ln.market]
+                if dim not in best or value > best[dim][0]:
+                    best[dim] = (value, ln, p, fairs)
+    # Motorns beslut i skugga (grindens underlag): första spelbara utfallet per marknad, med priset just då.
+    for value, ln, p in best_market.values():
+        db.insert_engine_shadow({"match_id": match_id, "sport": sport, "market": ln.market, "side": ln.side,
+                                 "line": ln.line, "odds": ln.best_price, "fair_prob": p,
+                                 "value_pct": round(100 * value, 3), "is_main": ln.is_main_line, "start_time": st},
+                                now=now)
+    if ctx is None:
+        return counts
+    if start is not None and start <= now:
+        return counts                       # efter start: förslag löper ut (EXPIRED), inget nytt, ingen prövning
+    names = {"a": name_a, "b": name_b}
+    if refs:                                # utan referenser i den här körningen = dataavbrott, ingen prövning
+        _review_open(db, match_id, names, lines, fair, by_key, ctx, counts)
+    from src.sheets_sync.webhook_sender import suggest_bet
+    for value, ln, p, fairs in best.values():
+        d = _decision(sport, match_id, match_name, names, st, ln, p, fairs, weights, ctx.bankroll_sek)
+        if suggest_bet(d, db, telegram_token=ctx.telegram_token, telegram_chat_id=ctx.telegram_chat_id,
+                       engine="konsensus") == "SUGGESTED":
+            counts["suggested"] += 1
+            log.info("Konsensusförslag: %s %s %s @ %.2f, värde %.1f %%", match_name, d.market, d.selection,
+                     d.odds, d.edge_pct)
     return counts
 
 
+def weight_errors(db: DatabaseManager, now: datetime) -> dict[str, list[float]]:
+    """Logit-fel för varje källas TIDIGA pris (>= EARLY_HOURS före start) mot de ANDRA källornas färska
+    stängning (lämna-en-utanför: Pinnacle mäts aldrig mot sin egen stängning). En sida per linje
+    (a / över - motsatt sida är samma information)."""
+    groups: dict[tuple, list[dict]] = {}
+    for q in db.get_ref_quotes():
+        if q["side"] in ("a", "over") and q["source"] != "kambi":
+            groups.setdefault((q["match_id"], q["market"], q["side"], q["line_key"]), []).append(q)
+    out: dict[str, list[float]] = {}
+    for qs in groups.values():
+        start = parse_utc(qs[0]["start_time"])
+        if start is None or start > now:
+            continue
+        closes = _close(qs, start)
+        for q in qs:
+            others = [ce._logit(v) for s2, v in closes.items() if s2 != q["source"]]
+            first = parse_utc(q["first_at"])
+            if others and first is not None and first <= start - timedelta(hours=ce.EARLY_HOURS):
+                out.setdefault(q["source"], []).append(ce._logit(q["first_fair"]) - sum(others) / len(others))
+    return out
+
+
+def gate_clvs(db: DatabaseManager, now: datetime) -> dict[str, list[tuple[str, float]]]:
+    """CLV mot Pinnacles stängning för motorns skuggbeslut (engine_shadow: en per match och marknad, oddset
+    när beslutet hade fattats), per 'sport:marknad', i starttidsordning: [(start, clv)]."""
+    quotes: dict[tuple, list[dict]] = {}
+    for q in db.get_ref_quotes():
+        quotes.setdefault((q["match_id"], q["market"], q["side"], q["line_key"]), []).append(q)
+    out: dict[str, list[tuple[str, float]]] = {}
+    for c in db.get_engine_shadow():
+        start = parse_utc(c["start_time"])
+        if start is None or start > now:
+            continue
+        close = _close(quotes.get((c["match_id"], c["market"], c["side"], c["line_key"]), []), start).get("pinnacle")
+        if close is not None:
+            out.setdefault(f"{c['sport']}:{c['market']}", []).append((c["start_time"], c["odds"] * close - 1))
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def update_gates(db: DatabaseManager, now: datetime, telegram_token: Optional[str] = None,
+                 telegram_chat_id: Optional[str] = None) -> set[str]:
+    """Släpper/stänger marknader efter CLV (consensus_engine.gate_transition); besked i Telegram vid ändring.
+    En STÄNGD marknad prövas bara på beslut med start EFTER stängningen - annars släpper den gamla historiken
+    den igen nästa körning (fladder)."""
+    prev = set(json.loads(db.get_setting("consensus_live") or "[]"))
+    closed = json.loads(db.get_setting("consensus_closed") or "{}")
+    clvs = gate_clvs(db, now)
+    live: set[str] = set()
+    messages = []
+    for key in sorted(set(clvs) | prev):
+        hist = clvs.get(key, [])
+        if key not in prev and key in closed:
+            hist = [h for h in hist if h[0] > closed[key]]
+        on, why = ce.gate_transition([x for _t, x in hist], key in prev)
+        if on:
+            live.add(key)
+            closed.pop(key, None)
+        elif key in prev:
+            closed[key] = now.isoformat()
+        if on != (key in prev):
+            messages.append(f"✅ Konsensusmotorn: {key} SLÄPPT för riktiga förslag – {why}" if on
+                            else f"⛔ Konsensusmotorn: {key} STÄNGD (tillbaka till skugga) – {why}")
+    db.set_setting("consensus_live", json.dumps(sorted(live)))
+    db.set_setting("consensus_closed", json.dumps(closed))
+    for msg in messages:                    # läget sparas FÖRST - ett Telegram-fel ger aldrig dubbla besked
+        log.warning(msg)
+        if telegram_token and telegram_chat_id:
+            try:
+                from src.notifications.telegram_sender import send_text
+                send_text(telegram_token, telegram_chat_id, msg)
+            except Exception:
+                log.exception("Telegram-besked om marknadsläge misslyckades.")
+    return live
+
+
 def collect(db: DatabaseManager, now: Optional[datetime] = None, book: Optional[RefBook] = None,
-            sports: tuple[str, ...] = REF_SPORTS) -> dict[str, Any]:
-    """En referensrunda för alla sporter. Ett fel i en match/sport stoppar aldrig resten."""
+            sports: tuple[str, ...] = REF_SPORTS, bankroll_sek: Optional[float] = None,
+            telegram_token: Optional[str] = None, telegram_chat_id: Optional[str] = None) -> dict[str, Any]:
+    """En referensrunda för alla sporter. Ett fel i en match/sport stoppar aldrig resten.
+    bankroll_sek given = fas B (riktiga förslag på släppta marknader), annars bara skugga."""
     from src.data_fetchers import espn_fetcher as ef
     now = now or datetime.now(timezone.utc)
     book = book or RefBook(now)
-    total: dict[str, Any] = {"matches": 0, "refs": 0, "with_ref": 0, "candidates": 0, "disagree": 0, "errors": 0}
+    ctx = None
+    if bankroll_sek is not None:
+        ctx = EngineCtx(weights=ce.estimate_weights(weight_errors(db, now)),
+                        live=update_gates(db, now, telegram_token, telegram_chat_id),
+                        bankroll_sek=bankroll_sek, telegram_token=telegram_token, telegram_chat_id=telegram_chat_id)
+    total: dict[str, Any] = {"matches": 0, "refs": 0, "with_ref": 0, "candidates": 0, "disagree": 0,
+                             "suggested": 0, "withdrawn": 0, "errors": 0}
     for sport in sports:
         for kkey in (("atp", "wta") if sport == "tennis" else (sport,)):
             try:
@@ -116,7 +324,8 @@ def collect(db: DatabaseManager, now: Optional[datetime] = None, book: Optional[
                     if len(m.competitors) != 2:
                         continue
                     if sport == "tennis":
-                        name_a, name_b = m.competitors[0]["name"], m.competitors[1]["name"]
+                        # Fast ordning (ESPN kan byta plats på spelarna mellan körningar - a/b måste betyda samma)
+                        name_a, name_b = sorted((m.competitors[0]["name"], m.competitors[1]["name"]), key=str.lower)
                         espn_id, mname = None, f"{name_a} – {name_b}"
                     else:
                         home = next((c for c in m.competitors if c.get("home_away") == "home"), None)
@@ -128,14 +337,17 @@ def collect(db: DatabaseManager, now: Optional[datetime] = None, book: Optional[
                     if not lines:
                         continue
                     c = record_match(db, book, sport, m.event_id, mname, name_a, name_b, m.start_time, lines, now,
-                                     espn_id=espn_id)
+                                     espn_id=espn_id, ctx=ctx)
                     total["matches"] += 1
-                    for k in ("refs", "with_ref", "candidates", "disagree"):
+                    for k in ("refs", "with_ref", "candidates", "disagree", "suggested", "withdrawn"):
                         total[k] += c[k]
                 except Exception:
                     log.exception("Referenser: fel i %s %s - fortsätter.", kkey, m.event_id)
                     total["errors"] += 1
     total["sources"] = dict(book.status)
+    if ctx:
+        total["live_markets"] = sorted(ctx.live)
+        total["weights"] = {s: round(v, 3) for s, v in ctx.weights.items()}
     return total
 
 

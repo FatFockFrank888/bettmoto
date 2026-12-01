@@ -78,6 +78,10 @@ def build_summary(db: DatabaseManager, now: Optional[datetime] = None) -> str:
         ref_line = summary_line(clv_report(db, now))
         if ref_line:
             lines.append(ref_line)
+        import json as _json
+        live = _json.loads(db.get_setting("consensus_live") or "[]")
+        lines.append("Konsensusmotorn släppt: " + (", ".join(live) if live else
+                                                  "inga marknader än (kräver 50 skuggspel med CLV > 2 SE)"))
     except Exception:
         pass
     from src.notifications.health import health_line

@@ -176,6 +176,25 @@ CREATE TABLE IF NOT EXISTS ref_candidates (
     PRIMARY KEY (match_id, market, side, line_key)
 );
 
+-- Konsensusmotorn fas B: motorns BESLUT i skugga - första körningen då marknaden har ett spelbart utfall
+-- (samma regler som ett riktigt förslag), EN rad per match och marknad, med oddset och värdet just då.
+-- Släpp/stäng-grinden mäter CLV på exakt dessa - det motorn faktiskt skulle ha spelat.
+CREATE TABLE IF NOT EXISTS engine_shadow (
+    match_id TEXT NOT NULL,
+    sport TEXT NOT NULL,
+    market TEXT NOT NULL,
+    side TEXT NOT NULL,
+    line_key INTEGER NOT NULL,
+    line REAL,
+    odds REAL NOT NULL,
+    fair_prob REAL NOT NULL,
+    value_pct REAL NOT NULL,
+    is_main INTEGER NOT NULL DEFAULT 1,
+    first_at TEXT NOT NULL,
+    start_time TEXT,
+    PRIMARY KEY (match_id, market)
+);
+
 -- Generisk key-value-lagring (FAS: "Ta spelet", Telegram-polling) - just nu bara
 -- telegram_last_update_id (Telegrams getUpdates kräver ett offset för att inte bearbeta samma
 -- knapptryck två gånger - se src/notifications/telegram_sender.py:poll_callback_queries).
@@ -284,6 +303,9 @@ _ANALYZED_MATCHES_MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("hypo_profit_sek", "REAL"),
     # Senast synkade läge till Sheets-fliken "Förslag" (src/sheets_sync/suggestion_sync.py).
     ("sheet_sync", "TEXT"),
+    # Konsensusmotorn fas B (2026-12-01): 'konsensus' = förslaget kommer från skarp konsensus mot Kambi,
+    # NULL = från en egen modell. Modellernas prövning av öppna förslag rör aldrig motorns och tvärtom.
+    ("engine", "TEXT"),
 )
 
 # Spelstatusar (analyzed_matches.status):
@@ -604,6 +626,11 @@ class DatabaseManager:
                 (reason, match_id, market, selection))
             return cur.rowcount == 1
 
+    def set_engine(self, match_id: str, market: str, selection: str, engine: str) -> None:
+        with self.connect() as conn:
+            conn.execute("UPDATE analyzed_matches SET engine = ? WHERE match_id = ? AND market = ? AND selection = ?",
+                         (engine, match_id, market, selection))
+
     def get_bets_for_match(self, match_id: str) -> list[dict[str, Any]]:
         with self.connect() as conn:
             cur = conn.execute("SELECT * FROM analyzed_matches WHERE match_id = ?", (match_id,))
@@ -760,6 +787,26 @@ class DatabaseManager:
                  int(bool(row.get("is_main", True))), row["odds"], row.get("book"), row["ref_fair"],
                  row["sources_json"], row["value_pct"], row["value_pct"], now.isoformat(), row.get("start_time")))
             return cur.rowcount == 1
+
+    def insert_engine_shadow(self, row: Mapping[str, Any], now: Optional[datetime] = None) -> bool:
+        """Första spelbara beslutet per match och marknad (finns redan en rad ändras inget)."""
+        now = now or datetime.now(timezone.utc)
+        start = parse_utc(row.get("start_time"))
+        if start is not None and start <= now:
+            return False
+        line = row.get("line")
+        with self.connect() as conn:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO engine_shadow (match_id, sport, market, side, line_key, line, odds, fair_prob, "
+                "value_pct, is_main, first_at, start_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (row["match_id"], row["sport"], row["market"], row["side"],
+                 -999999 if line is None else round(float(line) * 1000), line, row["odds"], row["fair_prob"],
+                 row["value_pct"], int(bool(row.get("is_main", True))), now.isoformat(), row.get("start_time")))
+            return cur.rowcount == 1
+
+    def get_engine_shadow(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            return [dict(r) for r in conn.execute("SELECT * FROM engine_shadow").fetchall()]
 
     def get_ref_candidates(self, sport: Optional[str] = None) -> list[dict[str, Any]]:
         sql, args = "SELECT * FROM ref_candidates WHERE 1=1", []

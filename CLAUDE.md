@@ -529,6 +529,25 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   morgonsammanfattningen. `--mode ref-report` + manuell workflow `ref-check.yml` (sparar inte cachen).
 - Verifierat lokalt 2026-12-01: 23 matcher, 122 Kambi-linjer med referens på exakt linje, 0 källkonflikter.
 
+## 29. KONSENSUSMOTORN FAS B: BESLUTSMOTORN (2026-12-01)
+- `src/agents/consensus_engine.py` (rena funktioner) + orkestrering i `reference_shadow.py` (`collect` med
+  bankrulle = riktiga beslut). Rättvis sannolikhet = viktat logit-medel av källorna på EXAKT linjen.
+  Källkontroll: >= 2 källor högst 4 pe isär, eller Pinnacle ensam (alt-linjer) bara när marknadens
+  huvudlinje har >= 2 eniga källor inkl. Pinnacle. En ensam DraftKings/Smarkets räcker aldrig.
+- Vikter skattas ur data i varje körning: 1 / medelkvadratfel (logit) för källans tidiga pris (>= 3 h före
+  start) mot Pinnacles stängning, krympt mot priorn {pinnacle 0.6, draftkings 0.2, smarkets 0.2} med 100
+  linjers tyngd.
+- Beslut: värde = Kambi-odds x p - 1, spel vid 2-15 % (alt-linjer bara p i [0.20, 0.80]), ett per match och
+  dimension, 0.20 Kelly, max 2.5 %, max(100, round(x/50)*50), "spelbar till" = 1.02 / p. Samma
+  förslagsflöde som modellerna (SUGGESTED -> Telegram "Ta spelet" -> Sheets), märkt
+  `analyzed_matches.engine = 'konsensus'`; modellernas prövning rör aldrig motorns förslag. Motorn drar
+  själv tillbaka sina förslag: linjen borta, källorna oense, värde < 0.5 %. Dataavbrott drar aldrig tillbaka.
+- **Släpp/stäng per marknad (användarens val "snabbt bevis")**: `sport:marknad` släpps när >= 50
+  skuggkandidater (värde >= 2 %, en per match och dimension) har snitt-CLV mot Pinnacles stängning
+  >= 2 standardfel över 0; stängs när snittet för de senaste 100 är negativt. Läget i app_settings
+  `consensus_live`, Telegram-besked vid ändring, rad i morgonsammanfattningen. Från start: allt skugga.
+- Sajten märker motorns förslag ("skarp konsensus", "Värde", "Kambi (devig)").
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.

@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from src.agents import consensus_engine as ce
 from src.agents import reference_shadow as rs
 from src.data_fetchers import references as R
 from src.data_fetchers.kambi_odds import MarketLine
@@ -192,9 +193,11 @@ def test_record_and_clv(tmp_path):
                   _ref("pinnacle", "h2h", "b", None, 0.50), _ref("draftkings", "h2h", "b", None, 0.49)])
     t1 = T0 - timedelta(hours=6)
     c = rs.record_match(db, book, "nba", "401", "A at H", "H", "A", T0, lines, t1, espn_id="401")
-    assert c == {"refs": 4, "candidates": 1, "disagree": 0, "with_ref": 2}
+    assert c == {"refs": 4, "candidates": 1, "disagree": 0, "with_ref": 2, "suggested": 0, "withdrawn": 0}
     cand = db.get_ref_candidates()
-    assert len(cand) == 1 and cand[0]["side"] == "a" and cand[0]["value_pct"] == pytest.approx(100 * (2.10 * 0.505 - 1), abs=1e-3)
+    p = ce.fair_prob({"pinnacle": 0.50, "draftkings": 0.51}, ce.SOURCE_PRIOR, True)
+    assert 0.50 < p < 0.505                      # viktat mot Pinnacle
+    assert len(cand) == 1 and cand[0]["side"] == "a" and cand[0]["value_pct"] == pytest.approx(100 * (2.10 * p - 1), abs=1e-3)
     assert not any(q["market"] == "spreads" for q in db.get_ref_quotes())
     # gammal stängning (6 h före start) räknas inte
     stale = rs.clv_report(db, T0 + timedelta(hours=3))
@@ -224,3 +227,147 @@ def test_value_cap_and_disagreement(tmp_path):
     book = _Book([_ref("pinnacle", "h2h", "b", None, 0.70), _ref("draftkings", "h2h", "b", None, 0.80)])
     c = rs.record_match(db, book, "nba", "402", "x", "H", "A", T0, lines, T0 - timedelta(hours=2))
     assert c["disagree"] == 1 and c["candidates"] == 0
+
+
+# ---------------------------------------------------------------- fas B: beslutsmotorn
+def test_fair_prob_source_check():
+    w = ce.SOURCE_PRIOR
+    assert ce.fair_prob({"pinnacle": 0.55}, w, main_ok=True) == pytest.approx(0.55)
+    assert ce.fair_prob({"pinnacle": 0.55}, w, main_ok=False) is None
+    assert ce.fair_prob({"draftkings": 0.55}, w, main_ok=True) is None
+    assert ce.fair_prob({"pinnacle": 0.50, "draftkings": 0.56}, w, main_ok=True) is None    # 6 pe isär
+    p = ce.fair_prob({"pinnacle": 0.50, "draftkings": 0.53}, w, main_ok=True)
+    assert 0.50 < p < 0.515
+
+
+def test_estimate_weights():
+    assert ce.estimate_weights({}) == pytest.approx(ce.SOURCE_PRIOR)
+    w = ce.estimate_weights({"pinnacle": [0.10, -0.10] * 500, "draftkings": [0.02, -0.02] * 500})
+    assert w["draftkings"] > w["pinnacle"]                  # mycket data: träffsäkrast källa väger mest
+    assert sum(w.values()) == pytest.approx(1.0)
+
+
+def test_kelly_stake():
+    assert ce.kelly_stake(0.50, 2.10, 10000) == 100          # 0.2 x 0.0455 x 10000 = 91 -> lägst 100
+    assert ce.kelly_stake(0.50, 1.90, 10000) == 0.0
+    assert ce.kelly_stake(0.70, 2.00, 10000) == 250          # taket 2.5 %
+
+
+def test_gate_transition():
+    assert ce.gate_transition([0.03] * 49, False)[0] is False
+    on, why = ce.gate_transition([0.03, 0.01] * 25, False)
+    assert on and "50 skuggspel" in why
+    assert ce.gate_transition([0.05, -0.05] * 25, False)[0] is False       # inget bevis
+    assert ce.gate_transition([0.03] * 100 + [-0.02] * 100, True)[0] is False
+    assert ce.gate_transition([0.03] * 100, True)[0] is True
+
+
+def test_engine_suggests_and_withdraws(tmp_path):
+    db = DatabaseManager(str(tmp_path / "t.db"))
+    names = ("H", "A")
+    lines = [_line("h2h", "a", None, 2.15, 0.46), _line("h2h", "b", None, 1.75, 0.54)]
+    book = _Book([_ref("pinnacle", "h2h", "a", None, 0.50), _ref("draftkings", "h2h", "a", None, 0.505),
+                  _ref("pinnacle", "h2h", "b", None, 0.50), _ref("draftkings", "h2h", "b", None, 0.495)])
+    ctx = rs.EngineCtx(weights=dict(ce.SOURCE_PRIOR), live={"nba:h2h"}, bankroll_sek=10000)
+    t1 = T0 - timedelta(hours=5)
+    c = rs.record_match(db, book, "nba", "401", "A at H", *names, T0, lines, t1, espn_id="401", ctx=ctx)
+    assert c["suggested"] == 1
+    row = next(r for r in db.get_bets_for_match("401") if r["status"] == "SUGGESTED")
+    assert row["engine"] == "konsensus" and row["pick"] == "H" and row["stake_sek"] >= 100
+    assert row["edge_pct"] == pytest.approx(100 * (2.15 * ce.fair_prob({"pinnacle": 0.5, "draftkings": 0.505},
+                                                                       ce.SOURCE_PRIOR, True) - 1), abs=0.01)
+    # ej släppt marknad -> inget nytt förslag (andra matchen)
+    ctx_off = rs.EngineCtx(weights=dict(ce.SOURCE_PRIOR), live=set(), bankroll_sek=10000)
+    assert rs.record_match(db, book, "nba", "402", "x", *names, T0, lines, t1, ctx=ctx_off)["suggested"] == 0
+    # Kambi sänker oddset -> värdet under 0.5 % -> förslaget dras tillbaka
+    lines2 = [_line("h2h", "a", None, 2.00, 0.49), _line("h2h", "b", None, 1.85, 0.51)]
+    c = rs.record_match(db, book, "nba", "401", "A at H", *names, T0, lines2, t1 + timedelta(hours=1), ctx=ctx)
+    assert c["withdrawn"] == 1
+    assert next(r for r in db.get_bets_for_match("401") if r["market"] == "h2h")["status"] == "WITHDRAWN"
+
+
+def test_engine_keeps_suggestion_on_data_outage(tmp_path):
+    db = DatabaseManager(str(tmp_path / "t.db"))
+    lines = [_line("h2h", "a", None, 2.15, 0.46), _line("h2h", "b", None, 1.75, 0.54)]
+    book = _Book([_ref("pinnacle", "h2h", "a", None, 0.50), _ref("draftkings", "h2h", "a", None, 0.505)])
+    ctx = rs.EngineCtx(weights=dict(ce.SOURCE_PRIOR), live={"nba:h2h"}, bankroll_sek=10000)
+    rs.record_match(db, book, "nba", "401", "m", "H", "A", T0, lines, T0 - timedelta(hours=5), ctx=ctx)
+    book.quotes = []
+    c = rs.record_match(db, book, "nba", "401", "m", "H", "A", T0, lines[:1], T0 - timedelta(hours=4), ctx=ctx)
+    assert c["withdrawn"] == 0
+
+
+def test_gates_open_after_proof(tmp_path):
+    db = DatabaseManager(str(tmp_path / "t.db"))
+    for i in range(50):
+        mid, start = f"m{i}", T0 + timedelta(hours=i)
+        lines = [_line("h2h", "a", None, 2.10, 0.47)]
+        early = _Book([_ref("pinnacle", "h2h", "a", None, 0.50), _ref("draftkings", "h2h", "a", None, 0.50)])
+        rs.record_match(db, early, "nba", mid, "m", "H", "A", start, lines, start - timedelta(hours=6))
+        late = _Book([_ref("pinnacle", "h2h", "a", None, 0.51 + 0.01 * (i % 2)),
+                      _ref("draftkings", "h2h", "a", None, 0.51)])
+        rs.record_match(db, late, "nba", mid, "m", "H", "A", start, lines, start - timedelta(minutes=15))
+    now = T0 + timedelta(days=3)
+    assert len(rs.gate_clvs(db, now)["nba:h2h"]) == 50
+    assert rs.update_gates(db, now) == {"nba:h2h"}
+    assert db.get_setting("consensus_live") == '["nba:h2h"]'
+    errs = rs.weight_errors(db, now)
+    assert len(errs["pinnacle"]) == 50 and len(errs["draftkings"]) == 50
+
+
+def _open_suggestion(tmp_path):
+    db = DatabaseManager(str(tmp_path / "t.db"))
+    lines = [_line("h2h", "a", None, 2.15, 0.46), _line("h2h", "b", None, 1.75, 0.54)]
+    book = _Book([_ref("pinnacle", "h2h", "a", None, 0.50), _ref("draftkings", "h2h", "a", None, 0.505),
+                  _ref("pinnacle", "h2h", "b", None, 0.50), _ref("draftkings", "h2h", "b", None, 0.495)])
+    ctx = rs.EngineCtx(weights=dict(ce.SOURCE_PRIOR), live={"nba:h2h"}, bankroll_sek=10000)
+    assert rs.record_match(db, book, "nba", "401", "m", "H", "A", T0, lines, T0 - timedelta(hours=6), ctx=ctx)["suggested"] == 1
+    return db, lines, book, ctx
+
+
+def test_no_withdrawal_when_one_source_is_down(tmp_path):
+    db, lines, book, ctx = _open_suggestion(tmp_path)
+    book.quotes = [q for q in book.quotes if q.source == "draftkings"]          # Pinnacle nere
+    c = rs.record_match(db, book, "nba", "401", "m", "H", "A", T0, lines, T0 - timedelta(hours=5), ctx=ctx)
+    assert c["withdrawn"] == 0
+    book.quotes = [_ref("pinnacle", "h2h", "a", None, 0.40), _ref("draftkings", "h2h", "a", None, 0.50)]
+    c = rs.record_match(db, book, "nba", "401", "m", "H", "A", T0, lines, T0 - timedelta(hours=4), ctx=ctx)
+    assert c["withdrawn"] == 1                                                   # verklig oenighet
+
+
+def test_line_missing_twice_before_withdrawal(tmp_path):
+    db, lines, book, ctx = _open_suggestion(tmp_path)
+    only_b = [lines[1]]
+    assert rs.record_match(db, book, "nba", "401", "m", "H", "A", T0, only_b, T0 - timedelta(hours=5), ctx=ctx)["withdrawn"] == 0
+    assert rs.record_match(db, book, "nba", "401", "m", "H", "A", T0, lines, T0 - timedelta(hours=4), ctx=ctx)["withdrawn"] == 0
+    assert rs.record_match(db, book, "nba", "401", "m", "H", "A", T0, only_b, T0 - timedelta(hours=3), ctx=ctx)["withdrawn"] == 0
+    assert rs.record_match(db, book, "nba", "401", "m", "H", "A", T0, only_b, T0 - timedelta(hours=2), ctx=ctx)["withdrawn"] == 1
+
+
+def test_engine_shadow_keeps_decision_price(tmp_path):
+    db = DatabaseManager(str(tmp_path / "t.db"))
+    book = _Book([_ref("pinnacle", "h2h", "a", None, 0.50), _ref("draftkings", "h2h", "a", None, 0.50)])
+    # 1.5 % värde: kandidat men inget beslut; 4 % senare: beslutet sparas med DET priset
+    rs.record_match(db, book, "nba", "401", "m", "H", "A", T0, [_line("h2h", "a", None, 2.03, 0.48)], T0 - timedelta(hours=9))
+    assert db.get_engine_shadow() == []
+    rs.record_match(db, book, "nba", "401", "m", "H", "A", T0, [_line("h2h", "a", None, 2.08, 0.47)], T0 - timedelta(hours=5))
+    rs.record_match(db, book, "nba", "401", "m", "H", "A", T0, [_line("h2h", "a", None, 2.20, 0.45)], T0 - timedelta(hours=4))
+    es = db.get_engine_shadow()
+    assert len(es) == 1 and es[0]["odds"] == 2.08
+
+
+def test_closed_market_needs_new_evidence(tmp_path):
+    db = DatabaseManager(str(tmp_path / "t.db"))
+    # 60 bra beslut, sedan 100 dåliga: släpps, stängs - och släpps INTE igen på den gamla historiken
+    for i in range(160):
+        mid, start = f"m{i}", T0 + timedelta(hours=i)
+        db.insert_engine_shadow({"match_id": mid, "sport": "nba", "market": "h2h", "side": "a", "line": None,
+                                 "odds": 2.10, "fair_prob": 0.5, "value_pct": 5.0, "start_time": start.isoformat()},
+                                now=start - timedelta(hours=6))
+        close = 0.52 if i < 60 else 0.47
+        db.upsert_ref_quotes([{"match_id": mid, "sport": "nba", "source": "pinnacle", "market": "h2h", "side": "a",
+                               "line": None, "odds": 1 / close, "fair_prob": close, "start_time": start.isoformat()}],
+                             now=start - timedelta(minutes=10))
+    assert rs.update_gates(db, T0 + timedelta(hours=61)) == {"nba:h2h"}
+    assert rs.update_gates(db, T0 + timedelta(days=30)) == set()
+    assert rs.update_gates(db, T0 + timedelta(days=30, minutes=30)) == set()

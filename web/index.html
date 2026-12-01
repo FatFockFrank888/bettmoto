@@ -725,7 +725,7 @@ function betCard(b, withButton) {
       <div style="min-width:0">
         <div class="bet-match">${ps.map(avatar).join("")}<span>${esc(b.match)}</span></div>
         <div class="sub">${esc(when(b.start_time))}${b.analysis && b.analysis.context ? " · " + esc(b.analysis.context.tournament) : ""}</div>
-        <div class="mk" style="margin-top:10px">${MARKET[b.market] || b.market}</div>
+        <div class="mk" style="margin-top:10px">${MARKET[b.market] || b.market}${isCons(b) ? ' · <span title="Kambi betalar bättre än de skarpa källornas konsensus">skarp konsensus</span>' : ""}</div>
         <div class="bet-sel">${esc(shortSel(b))}</div>
       </div>
       <span class="badge b-${b.status}">${STATUS[b.status] || b.status}</span>
@@ -735,7 +735,7 @@ function betCard(b, withButton) {
       <div><label>Bolag</label><span>${esc(BOOK[b.bookmaker] || b.bookmaker || "–")}</span></div>
       <div><label>Spelbar till</label><span class="num">${b.min_odds ? b.min_odds.toFixed(2) : "–"}</span></div>
       <div><label>Insats</label><span class="num">${Math.round(b.stake_sek)} kr</span></div>
-      <div><label>Edge</label><span class="num pos">${b.edge_pct.toFixed(1)} %</span></div>
+      <div><label>${isCons(b) ? "Värde" : "Edge"}</label><span class="num pos">${b.edge_pct.toFixed(1)} %</span></div>
     </div>
     ${withButton ? `<button class="take" data-m="${esc(b.match_id)}" data-k="${esc(b.market)}" data-s="${esc(b.selection)}">✅ Ta spelet</button>` : ""}
     <button class="mvbtn" data-ev="${esc(isProp(b) ? gameOf(b) : b.match_id)}">📊 Matchvy</button>
@@ -790,6 +790,9 @@ function seriesChart(s, u) {
   </div>`;
 }
 
+// Konsensusmotorns förslag: sannolikheten kommer från skarpa källor (Pinnacle m.fl.), inte en egen modell.
+function isCons(b) { return ((b.analysis || {}).engine) === "konsensus"; }
+
 function analysisCard(b) {
   const a = b.analysis || {}, ps = parts(b), u = a.unit || unit();
   const model = b.model_prob * 100, market = b.no_vig_prob * 100, implied = 100 / b.odds;
@@ -815,12 +818,12 @@ function analysisCard(b) {
           <div><label>Insats</label><span class="num">${Math.round(b.stake_sek)} kr</span></div>
         </div>
         <div class="probs">
-          <div class="prob"><span>Modell</span><div class="ptrack"><div class="pfill" style="width:${model}%;background:var(--accent)"></div></div><b>${model.toFixed(1)}%</b></div>
-          <div class="prob"><span>Marknad (devig)</span><div class="ptrack"><div class="pfill" style="width:${market}%;background:var(--blue)"></div></div><b>${market.toFixed(1)}%</b></div>
+          <div class="prob"><span>${isCons(b) ? "Skarp konsensus" : "Modell"}</span><div class="ptrack"><div class="pfill" style="width:${model}%;background:var(--accent)"></div></div><b>${model.toFixed(1)}%</b></div>
+          <div class="prob"><span>${isCons(b) ? "Kambi (devig)" : "Marknad (devig)"}</span><div class="ptrack"><div class="pfill" style="width:${market}%;background:var(--blue)"></div></div><b>${market.toFixed(1)}%</b></div>
           <div class="prob"><span>Oddset (råpris)</span><div class="ptrack"><div class="pfill" style="width:${implied}%;background:var(--text-faint)"></div></div><b>${implied.toFixed(1)}%</b></div>
         </div>
         <ul class="facts">
-          <li>Edge <b class="pos">${b.edge_pct.toFixed(1)} %</b>${b.p_push > 0 ? ` · push-risk ${(b.p_push * 100).toFixed(1)} %` : ""}</li>
+          <li>${isCons(b) ? "Värde" : "Edge"} <b class="pos">${b.edge_pct.toFixed(1)} %</b>${b.p_push > 0 ? ` · push-risk ${(b.p_push * 100).toFixed(1)} %` : ""}</li>
           ${exp}
           ${factors.map(f => `<li>${esc(cleanFactor(f))}</li>`).join("")}
           ${(b.risk_flags || []).map(f => `<li class="risk">⚠ ${esc(f)}</li>`).join("")}

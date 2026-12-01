@@ -55,6 +55,9 @@ MARKET_LABELS: dict[str, str] = {"h2h": "Matchvinnare", "spreads": "Handikapp", 
 BOOKMAKER_LABELS: dict[str, str] = {"paf": "Paf", "svenskaspel": "Svenska Spel", "atg": "ATG"}
 
 
+_SRC = {"pinnacle": "Pinnacle", "draftkings": "DraftKings", "smarkets": "Smarkets"}
+
+
 def format_suggestion_text(decision: DecisionResult) -> str:
     """Förslagets text: marknad, linje (ingår i selection), bolag, odds, "spelbar till", modell- vs
     marknadssannolikhet, edge och insats - allt användaren behöver för att lägga spelet själv."""
@@ -69,6 +72,12 @@ def format_suggestion_text(decision: DecisionResult) -> str:
         f"Modell {decision.model_prob * 100:.1f} % vs marknad {decision.no_vig_prob * 100:.1f} %",
         f"Edge {decision.edge_pct:.1f} %  ·  Insats {decision.stake_sek:.0f} kr",
     ]
+    if (decision.analysis or {}).get("engine") == "konsensus":
+        # Konsensusmotorn: sannolikheten är de skarpa källornas, inte en egen modells.
+        src = " · ".join(f"{_SRC.get(k, k)} {v * 100:.1f} %" for k, v in sorted(decision.analysis.get("sources", {}).items()))
+        lines[3] = f"Skarp konsensus {decision.model_prob * 100:.1f} % vs Kambi {decision.no_vig_prob * 100:.1f} %"
+        lines[4] = f"Värde {decision.edge_pct:.1f} %  ·  Insats {decision.stake_sek:.0f} kr"
+        lines.insert(4, f"Källor: {src}")
     if decision.p_push > 0:
         lines.append(f"Push-risk {decision.p_push * 100:.1f} % (heltalslinje)")
     # Direktlänk till sajtens analysflik för rätt sport (underlaget bakom spelet: serier, faktorer, priser)

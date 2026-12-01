@@ -417,8 +417,8 @@ def _review_open_suggestions(db: DatabaseManager, match_id: str, decisions: list
     from src.notifications.telegram_sender import format_withdrawal_text, send_text
     try:
         for row in db.get_bets_for_match(match_id):
-            if row["status"] != "SUGGESTED" or row.get("is_shadow"):
-                continue
+            if row["status"] != "SUGGESTED" or row.get("is_shadow") or row.get("engine") == "konsensus":
+                continue   # konsensusmotorns förslag prövas av motorn själv (reference_shadow._review_open)
             reason = withdraw_reason(row, decisions, blocked, offered)
             if reason is None or not db.withdraw_suggestion(match_id, row["market"], row["selection"], reason):
                 continue
@@ -1613,11 +1613,12 @@ def main() -> None:
                                                                   telegram_chat_id=telegram_chat_id))
         except Exception:
             log.exception("live (NHL-props): oväntat fel - övriga sporter påverkas inte.")
-        try:   # konsensusmotorn fas A: Kambi mot skarpa referenser (skugga) - oberoende av modellerna
+        try:   # konsensusmotorn (fas A+B): Kambi mot skarpa referenser - oberoende av modellerna
             from src.agents.reference_shadow import collect
-            log.info("live (referenser): %s", collect(db))
+            log.info("live (konsensusmotorn): %s", collect(db, bankroll_sek=bankroll_sek, telegram_token=telegram_token,
+                                                            telegram_chat_id=telegram_chat_id))
         except Exception:
-            log.exception("live (referenser): oväntat fel - övriga sporter påverkas inte.")
+            log.exception("live (konsensusmotorn): oväntat fel - övriga sporter påverkas inte.")
         _record_health(db, nba_counts, tennis_counts, telegram_token, telegram_chat_id, nhl_counts=nhl_counts)
         # Självläkning: kom ingen morgonsammanfattning (update-db kan ha kastats av GitHubs kö - en ny
         # väntande körning i samma concurrency-grupp ersätter den gamla), skickar live-körningen den.
