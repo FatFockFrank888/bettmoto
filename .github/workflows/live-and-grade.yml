@@ -54,6 +54,8 @@ jobs:
           STAT_API_KEY: ${{ secrets.STAT_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          # Pinnacles PUBLIKA gästnyckel (konsensusmotorn fas A) - som secret eftersom repot är publikt.
+          PINNACLE_GUEST_KEY: ${{ secrets.PINNACLE_GUEST_KEY }}
         run: python main.py --mode live
 
       - name: Gradera avgjorda spel

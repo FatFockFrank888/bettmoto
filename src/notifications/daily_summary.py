@@ -73,6 +73,13 @@ def build_summary(db: DatabaseManager, now: Optional[datetime] = None) -> str:
         lines.append("")
         lines.append("Inga spel eller förslag ännu – boten letar var 30:e minut.")
     lines.append("")
+    try:   # referensskuggan (konsensusmotorn fas A) - får aldrig fälla sammanfattningen
+        from src.agents.reference_shadow import clv_report, summary_line
+        ref_line = summary_line(clv_report(db, now))
+        if ref_line:
+            lines.append(ref_line)
+    except Exception:
+        pass
     from src.notifications.health import health_line
     lines.append(health_line(db, now))
     lines.append(f"Öppna appen: {SITE_URL}")

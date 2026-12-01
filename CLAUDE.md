@@ -497,7 +497,7 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   Spelens värde mot Pinnacle fortfarande ca -6 %. Produktionsmodellen är INTE utbytt (tennis är spärrad
   till skuggläge, TENNIS_LIVE_MARKETS tom); den ombyggda varianten finns i testbädden om vi går vidare.
 
-## 27. PLAN: KONSENSUSMOTORN (2026-12-01, PLANERAD - INTE BYGGD)
+## 27. PLAN: KONSENSUSMOTORN (2026-12-01; fas A byggd, se 28)
 - Skarpa referenser (gratis, verifierat live): Pinnacle (gästgränssnitt, kräver gästnyckel - som
   propsboten), DraftKings via ESPN:s scoreboard (NBA/NHL/fotboll, öppning + stängning), Smarkets (börs,
   öppet API), Polymarket (öppet API). Rättvist pris = viktad konsensus av deviggade källor; vikterna
@@ -505,7 +505,29 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
 - Beslut: värde = Kambi-pris x rättvis sannolikhet - 1; källkontroll (minst två källor överens);
   CLV mot Pinnacles stängning är huvudmåttet; marknader släpps/stängs automatiskt efter rullande CLV.
 - Prioritet: fotbollssidor (bevisade i propsboten) -> NBA/NHL-sidor -> tennis -> props via skarp referens.
-- Praktisk begränsningshantering: spel spridda över användarens Kambi-konton, tak per bolag och dag.
+- Begränsningshantering: INGET tak per bolag (användarens beslut 2026-12-01 - Kambis avvikande priser
+  finns nästan aldrig hos andra bolag, så spelen ska tas där de finns). Användaren håller själv kontona
+  vid liv genom att blanda in kombinationsspel emellanåt - inget motorn styr.
+
+## 28. KONSENSUSMOTORN FAS A: REFERENSLAGRET, SKUGGLÄGE (2026-12-01)
+- `src/data_fetchers/references.py`: Pinnacle gäst-API (bulk `/sports/{id}/matchups` +
+  `/markets/straight`, period 0, alt-linjer märkta, insatstak), DraftKings via ESPN:s scoreboard
+  (provider 100, öppning + stängning, NBA/NHL) och Smarkets (mittpris, spread <= 4 pe, singel; tennis
+  "Match winner", fotboll 1X2 + Ö/U). Devig per källa och linje: multiplikativ tvåvägs, potens trevägs.
+  Takt 0.5 s mot Smarkets + omförsök på 429 (verifierat live: täta anrop ger 429).
+- **Pinnacle blockeras från Sverige** (Cloudflare 403, även pinnacle.com) - fungerar från GitHub Actions.
+  Gästnyckeln är Pinnacles PUBLIKA webbnyckel men läses ENDAST ur `PINNACLE_GUEST_KEY` (.env / GitHub
+  Secret) - aldrig i koden (publikt repo). Utan nyckel hoppas Pinnacle över (status "saknar nyckel").
+- Koppling till våra matcher: DraftKings via ESPN-id; övriga via namn (rapidfuzz >= 88, tennis
+  efternamn) + starttid (3 h, tennis 8 h) - exakt EN referensmatch per källa, annars ingen.
+- `src/agents/reference_shadow.py:collect` körs i varje live-körning, OBEROENDE av modellerna och deras
+  spärrar: `ref_quotes` (första + senaste före start per källa och EXAKT linje; Kambi bara huvudlinjer
+  och linjer som en referens har) och `ref_candidates` (Kambi-värde mot konsensus 1-15 %, källor > 6 pe
+  isär = datafel). Konsensus fas A = medel av källorna; vikter skattas i fas B.
+- Utvärdering: `clv_report` - CLV mot Pinnacles stängning (huvudmått) och konsensusens, per sport,
+  marknad och värdeintervall; stängning räknas bara om uppdaterad <= 90 min före start. Rad i
+  morgonsammanfattningen. `--mode ref-report` + manuell workflow `ref-check.yml` (sparar inte cachen).
+- Verifierat lokalt 2026-12-01: 23 matcher, 122 Kambi-linjer med referens på exakt linje, 0 källkonflikter.
 
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.

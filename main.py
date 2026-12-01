@@ -1550,7 +1550,7 @@ def _record_health(db: DatabaseManager, nba_counts: dict, tennis_counts: dict,
 def main() -> None:
     load_dotenv()
     parser = argparse.ArgumentParser(description="BettMoto - kvantitativ sportbettingmotor")
-    parser.add_argument("--mode", choices=["live", "grade", "update-db", "process-taken", "build-site", "poll-telegram", "daily-summary"], required=True)
+    parser.add_argument("--mode", choices=["live", "grade", "update-db", "process-taken", "build-site", "poll-telegram", "daily-summary", "ref-report"], required=True)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -1613,6 +1613,11 @@ def main() -> None:
                                                                   telegram_chat_id=telegram_chat_id))
         except Exception:
             log.exception("live (NHL-props): oväntat fel - övriga sporter påverkas inte.")
+        try:   # konsensusmotorn fas A: Kambi mot skarpa referenser (skugga) - oberoende av modellerna
+            from src.agents.reference_shadow import collect
+            log.info("live (referenser): %s", collect(db))
+        except Exception:
+            log.exception("live (referenser): oväntat fel - övriga sporter påverkas inte.")
         _record_health(db, nba_counts, tennis_counts, telegram_token, telegram_chat_id, nhl_counts=nhl_counts)
         # Självläkning: kom ingen morgonsammanfattning (update-db kan ha kastats av GitHubs kö - en ny
         # väntande körning i samma concurrency-grupp ersätter den gamla), skickar live-körningen den.
@@ -1621,6 +1626,11 @@ def main() -> None:
                 _send_daily_summary_once(db, telegram_token, telegram_chat_id)
             except Exception:
                 log.exception("Reservsammanfattningen kunde inte skickas - försöker igen nästa körning.")
+    elif args.mode == "ref-report":
+        from src.agents.reference_shadow import clv_report, collect
+        if os.environ.get("REF_COLLECT") == "1":
+            log.info("referenser: %s", collect(db))
+        log.info("referensrapport: %s", json.dumps(clv_report(db), ensure_ascii=False))
     elif args.mode == "build-site":
         mode_build_site(db, webhook_url=webhook_url, take_secret=os.environ.get("TAKE_SECRET") or None)
     elif args.mode == "daily-summary":

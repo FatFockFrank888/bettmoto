@@ -126,6 +126,56 @@ CREATE TABLE IF NOT EXISTS line_snapshots (
     PRIMARY KEY (match_id, market, selection)
 );
 
+-- KONSENSUSMOTORN fas A (2026-12-01): skarpa referenspriser per källa (pinnacle/draftkings/smarkets) och
+-- Kambis eget bästa pris (source 'kambi') per match, marknad, sida och EXAKT linje. first_* = första
+-- observationen, odds/fair_prob = senaste FÖRE start (fryses vid start) = källans stängning.
+-- line_key = round(linje x 1000), -999999 för h2h/x12 (NULL i en primärnyckel är inte unik i SQLite).
+CREATE TABLE IF NOT EXISTS ref_quotes (
+    match_id TEXT NOT NULL,
+    sport TEXT NOT NULL,
+    source TEXT NOT NULL,
+    market TEXT NOT NULL,
+    side TEXT NOT NULL,
+    line_key INTEGER NOT NULL,
+    line REAL,
+    is_main INTEGER NOT NULL DEFAULT 1,
+    first_odds REAL NOT NULL,
+    first_fair REAL NOT NULL,
+    first_at TEXT NOT NULL,
+    odds REAL NOT NULL,
+    fair_prob REAL NOT NULL,
+    updated_at TEXT NOT NULL,
+    src_open_odds REAL,
+    src_open_fair REAL,
+    limit_amt REAL,
+    book TEXT,
+    start_time TEXT,
+    PRIMARY KEY (match_id, source, market, side, line_key)
+);
+
+-- Kambi-linjer med värde mot den skarpa konsensusen (fas A: skuggläge, inga pengar). Första gången
+-- värdet passerar golvet sparas priset (= "spelögonblicket"); max_value_pct följer det högsta sedan.
+-- Utvärderas med CLV mot referensernas stängning (ref_quotes) - kräver ingen rättning.
+CREATE TABLE IF NOT EXISTS ref_candidates (
+    match_id TEXT NOT NULL,
+    sport TEXT NOT NULL,
+    market TEXT NOT NULL,
+    side TEXT NOT NULL,
+    line_key INTEGER NOT NULL,
+    line REAL,
+    match_name TEXT,
+    is_main INTEGER NOT NULL DEFAULT 1,
+    odds REAL NOT NULL,
+    book TEXT,
+    ref_fair REAL NOT NULL,
+    sources_json TEXT NOT NULL,
+    value_pct REAL NOT NULL,
+    max_value_pct REAL NOT NULL,
+    first_at TEXT NOT NULL,
+    start_time TEXT,
+    PRIMARY KEY (match_id, market, side, line_key)
+);
+
 -- Generisk key-value-lagring (FAS: "Ta spelet", Telegram-polling) - just nu bara
 -- telegram_last_update_id (Telegrams getUpdates kräver ett offset för att inte bearbeta samma
 -- knapptryck två gånger - se src/notifications/telegram_sender.py:poll_callback_queries).
@@ -654,6 +704,69 @@ class DatabaseManager:
         with self.connect() as conn:
             conn.execute("UPDATE line_snapshots SET status = ? WHERE match_id = ? AND market = ? AND selection = ?",
                          (status, match_id, market, selection))
+
+    def upsert_ref_quotes(self, rows: Sequence[Mapping[str, Any]], now: Optional[datetime] = None) -> int:
+        """Referens-/Kambipriser. Första observationen behålls (first_*); senaste uppdateras bara FÖRE start."""
+        now = now or datetime.now(timezone.utc)
+        ts = now.isoformat()
+        payload = []
+        for r in rows:
+            start = parse_utc(r.get("start_time"))
+            if start is not None and start <= now:
+                continue
+            line = r.get("line")
+            payload.append((r["match_id"], r["sport"], r["source"], r["market"], r["side"],
+                            -999999 if line is None else round(float(line) * 1000), line, int(bool(r.get("is_main", True))),
+                            r["odds"], r["fair_prob"], ts, r["odds"], r["fair_prob"], ts, r.get("src_open_odds"),
+                            r.get("src_open_fair"), r.get("limit_amt"), r.get("book"), r.get("start_time")))
+        with self.connect() as conn:
+            conn.executemany(
+                "INSERT INTO ref_quotes (match_id, sport, source, market, side, line_key, line, is_main, first_odds, "
+                "first_fair, first_at, odds, fair_prob, updated_at, src_open_odds, src_open_fair, limit_amt, book, "
+                "start_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(match_id, source, market, side, line_key) DO UPDATE SET odds=excluded.odds, "
+                "fair_prob=excluded.fair_prob, updated_at=excluded.updated_at, is_main=excluded.is_main, "
+                "src_open_odds=COALESCE(ref_quotes.src_open_odds, excluded.src_open_odds), "
+                "src_open_fair=COALESCE(ref_quotes.src_open_fair, excluded.src_open_fair), "
+                "limit_amt=excluded.limit_amt, book=excluded.book, start_time=excluded.start_time",
+                payload)
+        return len(payload)
+
+    def get_ref_quotes(self, sport: Optional[str] = None, match_id: Optional[str] = None) -> list[dict[str, Any]]:
+        sql, args = "SELECT * FROM ref_quotes WHERE 1=1", []
+        if sport:
+            sql, args = sql + " AND sport = ?", args + [sport]
+        if match_id:
+            sql, args = sql + " AND match_id = ?", args + [match_id]
+        with self.connect() as conn:
+            return [dict(r) for r in conn.execute(sql, args).fetchall()]
+
+    def upsert_ref_candidate(self, row: Mapping[str, Any], now: Optional[datetime] = None) -> bool:
+        """Ny kandidat sparas med sitt första pris; en befintlig får bara max_value_pct höjt (före start)."""
+        now = now or datetime.now(timezone.utc)
+        start = parse_utc(row.get("start_time"))
+        if start is not None and start <= now:
+            return False
+        line = row.get("line")
+        key = -999999 if line is None else round(float(line) * 1000)
+        with self.connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO ref_candidates (match_id, sport, market, side, line_key, line, match_name, is_main, odds, "
+                "book, ref_fair, sources_json, value_pct, max_value_pct, first_at, start_time) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(match_id, market, side, line_key) DO UPDATE SET "
+                "max_value_pct=MAX(ref_candidates.max_value_pct, excluded.value_pct)",
+                (row["match_id"], row["sport"], row["market"], row["side"], key, line, row.get("match_name"),
+                 int(bool(row.get("is_main", True))), row["odds"], row.get("book"), row["ref_fair"],
+                 row["sources_json"], row["value_pct"], row["value_pct"], now.isoformat(), row.get("start_time")))
+            return cur.rowcount == 1
+
+    def get_ref_candidates(self, sport: Optional[str] = None) -> list[dict[str, Any]]:
+        sql, args = "SELECT * FROM ref_candidates WHERE 1=1", []
+        if sport:
+            sql, args = sql + " AND sport = ?", args + [sport]
+        with self.connect() as conn:
+            return [dict(r) for r in conn.execute(sql, args).fetchall()]
 
     def get_untaken_to_grade(self) -> list[dict[str, Any]]:
         """Ej tagna (EXPIRED) och indragna (WITHDRAWN) förslag som ännu inte rättats."""

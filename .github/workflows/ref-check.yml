@@ -1,0 +1,37 @@
+name: Referenskontroll (manuell)
+
+# Konsensusmotorn fas A: kontrollerar att de skarpa referenserna (Pinnacle, DraftKings via ESPN,
+# Smarkets) går att läsa FRÅN GITHUB (Pinnacle blockerar svenska adresser) och skriver referens-
+# rapporten i loggen. Läser databasen ur cachen men SPARAR den inte - påverkar aldrig driften.
+on:
+  workflow_dispatch: {}
+
+concurrency:
+  group: bettmoto-run
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Installera beroenden
+        run: pip install -r requirements.txt
+      - name: Återställ databas från cache (bara läsning)
+        uses: actions/cache/restore@v4
+        with:
+          path: data/betting_engine.db
+          key: bettmoto-db-${{ github.run_id }}
+          restore-keys: |
+            bettmoto-db-
+      - name: Hämta referenser och skriv rapporten
+        env:
+          PINNACLE_GUEST_KEY: ${{ secrets.PINNACLE_GUEST_KEY }}
+          REF_COLLECT: "1"
+        run: python main.py --mode ref-report

@@ -18,3 +18,11 @@ def _offline_nhl_api(monkeypatch):
     from src.data_fetchers import nhl_api, nhl_stats
     monkeypatch.setattr(nhl_api, "http_get_json", lambda *a, **k: None)
     monkeypatch.setattr(nhl_stats, "http_get_json", lambda *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
+def _offline_references(monkeypatch):
+    """Referenskällorna (Pinnacle/DraftKings/Smarkets) får aldrig nås från testerna."""
+    from src.data_fetchers import references
+    monkeypatch.setattr(references, "paced_json", lambda *a, **k: None)
+    monkeypatch.delenv("PINNACLE_GUEST_KEY", raising=False)
