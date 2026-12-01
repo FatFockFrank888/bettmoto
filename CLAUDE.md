@@ -465,6 +465,23 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   2026-27) eller med annan data - studien körs om med samma skript. Prisskillnader mellan snittpris och
   Pinnacle är prisjakt/CLV och strider mot stealth-regeln - inte en väg vi tar.
 
+## 25. TENNISSTEG 1: DAGENS MODELL MOT PINNACLE (2026-12-01)
+- **Data**: tennis-data.co.uk (`src/data_fetchers/tennis_odds.py`, sökväg `hrjk-85HytOjkhth76j_ygh4jf7/`,
+  cache data/raw/tennis_odds/): ATP/WTA 2000-2026, Pinnacle-stängning (PSW/PSL) t.o.m. 2025, snitt/max alla
+  år, setsiffror, underlag, nivå, runda. Kopplas till Sackmann via (efternamn, initial) för båda spelarna
+  inom turneringens datum (`sackmann_keys`/`td_key`), bara entydiga träffar; avbrutna matcher räknas inte.
+- **Backtest** (`src/backtest/tennis_market_backtest.py`, rapport `scripts/tennis_market_report.py`):
+  walk-forward 2016-2025, statistik per turneringsstart, Elo match för match, modellen OFÖRÄNDRAD
+  (trötthet ingår inte). 20 054 ATP + 17 416 WTA matcher. Resultat sparas i data/raw/tennis_bt_<tur>.json.
+- **Resultat**: dagens modell är SÄMRE än Pinnacle i varje segment och varje år, båda turerna: log-loss
+  ATP 0.624 mot 0.591 (-0.033 ± 0.003), WTA 0.631 mot 0.601 (-0.030 ± 0.004). Blandningsvikt (vald
+  2016-19) = 0.0. Spel med 3.2-11 % "edge" mot snittpriset var värda -5.5 till -6.3 % mot Pinnacles
+  stängning - illusioner. Snittavvikelse mot Pinnacle 8.5 procentenheter per match (modellen är brusig).
+  Markov+Elo-blandningen är bättre än var för sig (-0.033 mot -0.046/-0.051) - delarna kompletterar varandra.
+- **Driftfynd**: Sackmann-kopian (Aneeshers/tennis-sackmann-archive) slutar 2026-05-25 - serve/retur-
+  statistiken i produktion är ~6 månader gammal; ESPN-resultaten uppdaterar bara Elo. Måste lösas före
+  säsongsstarten (steg 2).
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.
