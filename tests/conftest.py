@@ -15,5 +15,6 @@ def _offline_news_bridge(monkeypatch):
 def _offline_nhl_api(monkeypatch):
     """NHL:s API nås aldrig från testerna (update-db/live hämtar annars riktig historik). Tester som
     prövar NHL-hämtningen skickar en egen fetch-funktion."""
-    from src.data_fetchers import nhl_api
+    from src.data_fetchers import nhl_api, nhl_stats
     monkeypatch.setattr(nhl_api, "http_get_json", lambda *a, **k: None)
+    monkeypatch.setattr(nhl_stats, "http_get_json", lambda *a, **k: None)

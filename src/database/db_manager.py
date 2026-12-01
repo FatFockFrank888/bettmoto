@@ -154,6 +154,34 @@ CREATE TABLE IF NOT EXISTS nhl_games (
     fetched_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_nhl_games_start ON nhl_games(start_utc);
+
+-- NHL-props (2026-12-01): en rad per utespelare och match ur NHL:s statistik-API
+-- (src/data_fetchers/nhl_stats.py) - skott, poäng, powerplay-poäng, istid och powerplay-istid (sek).
+CREATE TABLE IF NOT EXISTS nhl_player_games (
+    player_id INTEGER NOT NULL,
+    game_id INTEGER NOT NULL,
+    game_date TEXT NOT NULL,
+    name TEXT NOT NULL,
+    team TEXT NOT NULL,
+    opp TEXT NOT NULL,
+    home INTEGER NOT NULL,
+    pos TEXT NOT NULL,
+    toi INTEGER NOT NULL,
+    pp_toi INTEGER NOT NULL,
+    sog INTEGER NOT NULL,
+    goals INTEGER NOT NULL,
+    assists INTEGER NOT NULL,
+    points INTEGER NOT NULL,
+    pp_points INTEGER NOT NULL,
+    pp_goals INTEGER NOT NULL,
+    PRIMARY KEY (player_id, game_id)
+);
+CREATE INDEX IF NOT EXISTS idx_nhl_pg_team ON nhl_player_games(team, game_date);
+CREATE TABLE IF NOT EXISTS nhl_player_days (
+    day TEXT PRIMARY KEY,
+    n_rows INTEGER NOT NULL,
+    fetched_at TEXT NOT NULL
+);
 """
 
 PLAYER_COLUMNS: tuple[str, ...] = (
@@ -366,6 +394,41 @@ class DatabaseManager:
         with self.connect() as conn:
             rows = conn.execute(sql + " ORDER BY start_utc, game_id", args).fetchall()
         return [json.loads(r[0]) for r in rows]
+
+    _NHL_PG_COLS = ("player_id", "game_id", "game_date", "name", "team", "opp", "home", "pos", "toi", "pp_toi",
+                    "sog", "goals", "assists", "points", "pp_points", "pp_goals")
+
+    def save_nhl_player_day(self, day: str, rows: Sequence[Mapping[str, Any]]) -> None:
+        cols = self._NHL_PG_COLS
+        with self.connect() as conn:
+            conn.executemany(
+                f"INSERT OR REPLACE INTO nhl_player_games ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+                [tuple(int(r[c]) if c == "home" else r[c] for c in cols) for r in rows])
+            conn.execute("INSERT OR REPLACE INTO nhl_player_days (day, n_rows, fetched_at) VALUES (?, ?, ?)",
+                         (day, len(rows), utc_now_iso()))
+
+    def get_nhl_player_game(self, player_id: int, game_id: int) -> Optional[dict[str, Any]]:
+        with self.connect() as conn:
+            r = conn.execute("SELECT * FROM nhl_player_games WHERE player_id = ? AND game_id = ?",
+                             (int(player_id), int(game_id))).fetchone()
+        return {**dict(r), "home": bool(r["home"])} if r else None
+
+    def nhl_player_days(self) -> set[str]:
+        with self.connect() as conn:
+            return {r[0] for r in conn.execute("SELECT day FROM nhl_player_days")}
+
+    def get_nhl_player_games(self, since_day: Optional[str] = None, teams: Optional[Sequence[str]] = None
+                             ) -> list[dict[str, Any]]:
+        """Spelarrader i datumordning, valfritt från `since_day` och för vissa lag."""
+        sql, args = "SELECT * FROM nhl_player_games WHERE 1=1", []
+        if since_day:
+            sql, args = sql + " AND game_date >= ?", args + [since_day]
+        if teams:
+            sql += f" AND team IN ({', '.join('?' for _ in teams)})"
+            args += list(teams)
+        with self.connect() as conn:
+            rows = conn.execute(sql + " ORDER BY game_date, game_id, player_id", args).fetchall()
+        return [{**dict(r), "home": bool(r["home"])} for r in rows]
 
     def get_nba_game_team_stats(self, game_id: int) -> Optional[dict[int, tuple]]:
         """{team_id: (pace, ortg, drtg, possessions)} för en sparad match, None om den inte finns."""
@@ -623,11 +686,11 @@ class DatabaseManager:
             row = conn.execute("SELECT * FROM analyzed_matches WHERE id = ?", (int(row_id),)).fetchone()
             return dict(row) if row else None
 
-    def get_props_rows_for_game(self, game_id: str) -> list[dict[str, Any]]:
-        """Alla props-rader (spel + skuggspel) för en NBA-match - match_id = "<match>:<spelare>"."""
+    def get_props_rows_for_game(self, game_id: str, sport: str = "props") -> list[dict[str, Any]]:
+        """Alla props-rader (spel + skuggspel) för en match - match_id = "<match>:<spelare>[:...]"."""
         with self.connect() as conn:
-            cur = conn.execute("SELECT * FROM analyzed_matches WHERE sport = 'props' AND match_id LIKE ?",
-                               (f"{game_id}:%",))
+            cur = conn.execute("SELECT * FROM analyzed_matches WHERE sport = ? AND match_id LIKE ?",
+                               (sport, f"{game_id}:%"))
             return [dict(r) for r in cur.fetchall()]
 
     def get_props_gamelog(self, cache_key: str) -> Optional[dict[str, Any]]:

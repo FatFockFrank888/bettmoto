@@ -180,7 +180,7 @@ def _sport_payload(db: DatabaseManager, sport: str, live_scores: list[ef.LiveSco
     shadow.sort(key=lambda r: (0 if r["status"] == "SHADOW" else 1, r.get("start_time") or "", r["created_at"]))
     bets_json = [_bet_to_json(r) for r in real[:300]]
     shadow_json = [_bet_to_json(r) for r in shadow[:300]]
-    if sport == "props":
+    if sport in ("props", "nhlprops"):
         games = {str(r["match_id"]).split(":")[0] for r in rows}
         live_scores = [s for s in live_scores if s.event_id in games]
     if sport == "tennis":
@@ -240,6 +240,7 @@ def build_site(
     (out_dir / "tennis").mkdir(parents=True, exist_ok=True)
     (out_dir / "props").mkdir(parents=True, exist_ok=True)
     (out_dir / "nhl").mkdir(parents=True, exist_ok=True)
+    (out_dir / "nhlprops").mkdir(parents=True, exist_ok=True)
 
     nba_live = _fetch_live_safely("nba", now, fetch)
     nhl_live = _fetch_live_safely("nhl", now, fetch)
@@ -253,6 +254,8 @@ def build_site(
         json.dumps(_sport_payload(db, "props", nba_live, now)), encoding="utf-8")
     (out_dir / "nhl" / "data.json").write_text(
         json.dumps(_sport_payload(db, "nhl", nhl_live, now)), encoding="utf-8")
+    (out_dir / "nhlprops" / "data.json").write_text(
+        json.dumps(_sport_payload(db, "nhlprops", nhl_live, now)), encoding="utf-8")
 
     web_src = web_src or (Path(__file__).resolve().parent.parent / "web")
     index_src = web_src / "index.html"

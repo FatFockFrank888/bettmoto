@@ -207,6 +207,7 @@ def mode_update_db(db: DatabaseManager, stat_api_key: Optional[str] = None) -> N
 # Första körningen hämtar en hel säsongs bakgrund (~1 s per match hos NHL:s API) - högst så här
 # många matcher per körning, nyaste först, så att en update-db aldrig blockerar kön länge.
 NHL_UPDATE_MAX_GAMES = 400
+NHL_UPDATE_MAX_DAYS = 60       # spelarstatistik: matchdagar per körning (~12 anrop/dag)
 
 
 def mode_update_nhl(db: DatabaseManager, now: Optional[datetime] = None) -> None:
@@ -221,6 +222,11 @@ def mode_update_nhl(db: DatabaseManager, now: Optional[datetime] = None) -> None
         log.info("update-db: NHL-matcher %s (totalt %d sparade).", counts, len(db.nhl_game_ids()))
     except Exception:
         log.exception("update-db: NHL-historiken kunde inte uppdateras - försöker igen nästa körning.")
+    try:   # NHL-props: spelarrader per matchdag (~12 anrop/dag, nyaste först)
+        from src.data_fetchers import nhl_stats
+        log.info("update-db: NHL-spelardagar %s.", nhl_stats.update_player_days(db, now=now, max_days=NHL_UPDATE_MAX_DAYS))
+    except Exception:
+        log.exception("update-db: NHL-spelarstatistiken kunde inte uppdateras - försöker igen nästa körning.")
 
 
 def _props_graded_hook(db: DatabaseManager, webhook_url: Optional[str], webhook_secret: Optional[str]):
@@ -249,6 +255,17 @@ def mode_grade(db: DatabaseManager, webhook_url: Optional[str], webhook_secret: 
         log.info("grade (props): %s", grade_props(db, on_real_graded=_props_graded_hook(db, webhook_url, webhook_secret)))
     except Exception:
         log.exception("grade (props): oväntat fel - försöker igen nästa körning.")
+    # NHL-props: rättas mot NHL:s officiella spelarstatistik (src/props/nhl_grader.py) - hämtar först
+    # gårdagens matcher/spelarrader (billigt när allt redan finns).
+    try:
+        from src.data_fetchers import nhl_api, nhl_stats
+        from src.props.nhl_grader import grade_nhl_props
+        now = datetime.now(timezone.utc)
+        nhl_api.update_nhl_games(db, (now - timedelta(days=4)).date(), now.date(), max_games=60)
+        nhl_stats.update_player_days(db, now=now, max_days=4)
+        log.info("grade (NHL-props): %s", grade_nhl_props(db, on_real_graded=_props_graded_hook(db, webhook_url, webhook_secret)))
+    except Exception:
+        log.exception("grade (NHL-props): oväntat fel - försöker igen nästa körning.")
     # Modellens bokföring: alla rekommenderade spel (tagna eller inte) till Sheets-fliken "Rekommenderade".
     try:
         from src.sheets_sync.suggestion_sync import sync_suggestions
@@ -1192,6 +1209,142 @@ def mode_live_nhl(
     return counts
 
 
+def _nhl_player_index(rows: list[dict]) -> tuple[dict[int, list[dict]], dict[str, dict[int, dict]]]:
+    """(spelare -> rader i datumordning, lag -> {match-id: {"date", "players": {spelare: rad}}})."""
+    hist: dict[int, list[dict]] = {}
+    team_games: dict[str, dict[int, dict]] = {}
+    for r in rows:
+        hist.setdefault(r["player_id"], []).append(r)
+        g = team_games.setdefault(r["team"], {}).setdefault(r["game_id"], {"date": r["game_date"], "players": {}})
+        g["players"][r["player_id"]] = r
+    return hist, team_games
+
+
+def mode_live_nhl_props(
+    db: DatabaseManager, bankroll_sek: float, telegram_token: Optional[str] = None,
+    telegram_chat_id: Optional[str] = None, now: Optional[datetime] = None,
+    fetch_upcoming=None, fetch_kambi=None, fetch_injuries=None, fetch_schedule=None, fetch_skaters=None,
+    refresh: bool = True,
+) -> dict[str, int]:
+    """NHL-props: skott på mål + powerplay-poäng (src/props/nhl_pipeline.py). Allt skuggspel så länge
+    NHL_PROPS_LIVE_MARKETS är tom. En saknad källa (Kambi, skadelista, NHL-schema/trupp) ger ingen analys
+    för matchen - och därmed ingen indragning (ett avbrott är inget bevis mot ett spel)."""
+    from src.data_fetchers import nhl_api, nhl_stats
+    from src.props import nhl_pipeline as npp
+    from src.props import pipeline as pp
+    from src.props.kambi_props import NHL_PROP_CRITERIA, fetch_game_props
+    from src.props.nhl_model import league_context
+    now = now or datetime.now(timezone.utc)
+    counts: dict[str, int] = {"games": 0, "lines": 0, "evaluated": 0, "unmatched_player": 0, "suggested": 0,
+                              "shadow": 0, "snapshots": 0, "errors": 0}
+    if refresh:
+        try:
+            nhl_stats.update_player_days(db, now=now, max_days=3)
+        except Exception:
+            log.exception("live (NHL-props): spelarstatistiken kunde inte uppdateras - använder det som finns.")
+    rows = db.get_nhl_player_games(since_day=(now.date() - timedelta(days=NHL_HISTORY_DAYS)).isoformat())
+    if not rows:
+        counts["skipped_no_history"] = 1
+        return counts
+    try:
+        upcoming = (fetch_upcoming or ef.fetch_upcoming_matches)("nhl", now, window_hours=36)
+        kambi_matches = (fetch_kambi or kambi.fetch_matches)("nhl")
+    except Exception:
+        log.exception("live (NHL-props): kunde inte hämta matcher/odds - hoppar över.")
+        return counts
+    if not kambi_matches or not upcoming:
+        return counts
+    injuries = (fetch_injuries or ef.fetch_nhl_injuries)()
+    if injuries is None:
+        log.warning("live (NHL-props): ESPN:s skadelista saknas - ingen analys (fulla trupper vore en gissning).")
+        counts["skipped_no_injury_data"] = len(upcoming)
+        return counts
+    hist, team_games = _nhl_player_index(rows)
+    ctx = league_context(rows, now.date(), npp.LIVE_PARAMS)
+    team_index = _nhl_team_index(db.get_nhl_games(since_utc=(now - timedelta(days=NHL_HISTORY_DAYS)).isoformat()))
+    sched = (fetch_schedule or nhl_api.schedule_games)(now.date() - timedelta(days=1), now.date() + timedelta(days=2))
+    skaters_of = fetch_skaters or nhl_api.fetch_skaters
+    roster_cache: dict[str, list] = {}
+    inj_by_team: dict[str, list[tuple[str, str]]] = {}
+    for rep in injuries:
+        inj_by_team.setdefault(normalize_name(rep.team_name), []).append((rep.player_name, rep.status))
+    for match in upcoming:
+        try:
+            home = next((c for c in match.competitors if c.get("home_away") == "home"), None)
+            away = next((c for c in match.competitors if c.get("home_away") == "away"), None)
+            if home is None or away is None:
+                continue
+            hh, ah = resolve_tennis_player(home["name"], team_index), resolve_tennis_player(away["name"], team_index)
+            if hh is None or ah is None:
+                continue
+            h_abbr, a_abbr = hh[0], ah[0]
+            gid = next((g["id"] for g in sched if g["home"] == h_abbr and g["away"] == a_abbr
+                        and abs(datetime.fromisoformat(g["start_utc"]) - match.start_time) <= timedelta(hours=6)), None)
+            if gid is None:
+                continue   # utan NHL-match-id kan spelet inte rättas - analyseras inte
+            lines = fetch_game_props(kambi_matches, home["name"], away["name"], match.start_time,
+                                     sport="nhl", criteria=NHL_PROP_CRITERIA)
+            if not lines:
+                continue
+            for ab in (h_abbr, a_abbr):
+                if ab not in roster_cache:
+                    roster_cache[ab] = skaters_of(ab)
+            if not roster_cache[h_abbr] or not roster_cache[a_abbr]:
+                continue
+            game = npp.NhlPropGame(
+                espn_id=match.event_id, nhl_game_id=int(gid), name=match.name, start=match.start_time,
+                home={"abbr": h_abbr, "name": home["name"], "espn_abbr": home.get("abbr")},
+                away={"abbr": a_abbr, "name": away["name"], "espn_abbr": away.get("abbr")},
+                lines=lines, rosters={"home": roster_cache[h_abbr], "away": roster_cache[a_abbr]},
+                injuries={"home": inj_by_team.get(normalize_name(home["name"]), []),
+                          "away": inj_by_team.get(normalize_name(away["name"]), [])})
+            decisions, snapshots, reasons, gc = npp.evaluate_game(game, hist, team_games, ctx, bankroll_sek)
+            counts["games"] += 1
+            for k in ("lines", "evaluated", "unmatched_player"):
+                counts[k] += gc.get(k, 0)
+            if snapshots:
+                db.upsert_line_snapshots(snapshots, now=now)
+                counts["snapshots"] += len(snapshots)
+            by_mid: dict[str, list] = {}
+            for d in decisions:
+                by_mid.setdefault(d.match_id, []).append(d)
+            for row in db.get_props_rows_for_game(match.event_id, sport=npp.SPORT):
+                if row["status"] != "SUGGESTED" or row.get("is_shadow"):
+                    continue
+                mid = row["match_id"]
+                ds = by_mid.get(mid, [])
+                if mid in gc["unpriced_ids"]:
+                    continue
+                if mid in gc["out_ids"]:
+                    blocked = "spelaren är ute"
+                elif not ds:
+                    if not _line_gone(row, lines):
+                        continue
+                    blocked = None
+                else:
+                    blocked = {"questionable": "spelaren är osäker inför matchen",
+                               "teammate_out": "ny frånvaro i laget (istiden omfördelas)"}.get(reasons.get(mid, ""))
+                _review_open_suggestions(db, mid, ds, blocked, telegram_token, telegram_chat_id,
+                                         counts, offered={(d.market, d.selection) for d in ds})
+            existing = db.get_props_rows_for_game(match.event_id, sport=npp.SPORT)
+            has_real = any(not r.get("is_shadow") for r in existing)
+            has_shadow = any(r.get("is_shadow") for r in existing)
+            quota_left = pp.PROPS_MAX_PER_DAY - pp.props_today(db, match.start_time)
+            picks, shadows = pp.select_game(decisions, reasons, pp.in_bet_window(match.start_time, now), quota_left,
+                                            live_markets=npp.NHL_PROPS_LIVE_MARKETS)
+            for d in picks:
+                if not has_real and suggest_bet(d, db, telegram_token=telegram_token,
+                                                telegram_chat_id=telegram_chat_id) == "SUGGESTED":
+                    counts["suggested"] += 1
+            for d in shadows:
+                if not has_shadow and not has_real and record_shadow(d, db) == "SHADOW":
+                    counts["shadow"] += 1
+        except Exception:
+            log.exception("live (NHL-props): oväntat fel för %s - hoppar över matchen.", match.name)
+            counts["errors"] += 1
+    return counts
+
+
 _SWE_ZONE = ZoneInfo("Europe/Stockholm")
 SUMMARY_FALLBACK_AFTER = datetime.strptime("08:30", "%H:%M").time()
 REGRESSION_MAX_AGE = 26   # timmar - äldre än ett dygn + marginal = den dagliga uppdateringen har uteblivit
@@ -1442,6 +1595,11 @@ def main() -> None:
             log.exception("live (NHL): oväntat fel - övriga sporter påverkas inte.")
             nhl_counts = {"errors": 1}
         log.info("live (NHL): %s", nhl_counts)
+        try:
+            log.info("live (NHL-props): %s", mode_live_nhl_props(db, bankroll_sek, telegram_token=telegram_token,
+                                                                  telegram_chat_id=telegram_chat_id))
+        except Exception:
+            log.exception("live (NHL-props): oväntat fel - övriga sporter påverkas inte.")
         _record_health(db, nba_counts, tennis_counts, telegram_token, telegram_chat_id, nhl_counts=nhl_counts)
         # Självläkning: kom ingen morgonsammanfattning (update-db kan ha kastats av GitHubs kö - en ny
         # väntande körning i samma concurrency-grupp ersätter den gamla), skickar live-körningen den.

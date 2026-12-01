@@ -420,6 +420,34 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   `skater/timeonice`, ESPN:s box score PPTOI) -> vem som flyttas upp i PP1 när någon saknas mäts
   med/utan-frånvaro, som NBA-propsens lagkamratsjustering. Fotboll: bara som backteststudie först.
 
+## 23. NHL ETAPP 2: PROPS - SKOTT PÅ MÅL OCH POWERPLAY-POÄNG, SKUGGLÄGE (2026-12-01)
+- **Data**: NHL:s statistik-API (`src/data_fetchers/nhl_stats.py`): `skater/summary` + `skater/timeonice`
+  per matchdag (100 rader/anrop, ~12 anrop/dag), en rad per utespelare och match i `nhl_player_games`
+  (skott, poäng, PP-poäng, istid, PP-istid). En dag hämtas när den är klar (dagen efter 12:00 UTC),
+  bara dagar som finns i `nhl_games`; update-db högst 60 dagar/körning, live/grade de senaste dagarna.
+- **Kambi** (verifierat live): "Player's shots on goal - Including Overtime" (Över/Under, en linje
+  per spelare) och "Player To score at least 1 Power Play Points -  Including Overtime" (Ja/Nej =
+  över/under 0.5, dubbla mellanslag - etiketter jämförs normaliserat). ~8.5 % marginal. Lagtotaler
+  utan spelarnamn läses inte. Props publiceras först nära matchstart.
+- **Modell** (`src/props/nhl_model.py`): istid x skottakt (krympt mot positionens snitt) x
+  motståndarens släppta skott, negativ binomial; PP-istid x PP-poäng per PP-minut, Poisson.
+  Parametrar VALDA på 2024-25, PRÖVADE på 2025-27: skott -0.026 log-loss mot spelarens snitt
+  (-24 SE), PP-poäng -0.017 (-14 SE), kalibrering inom 1 procentenhet. Motståndarens utvisningar/
+  boxplay försämrade PP-poängen -> används inte.
+- **Frånvaro/PP1-uppflyttning (användarens idé)**: andra femmans spelare får ~27 % mer PP-tid när en
+  ordinarie PP-spelare saknas, men VEM som flyttas upp går inte att förutsäga ur historiken - tre
+  varianter (spelarspecifik med/utan, proportionell, faktor per PP-nivå skattad på 2023-24)
+  förbättrade inte prognosen. Därför: ingen justering; ny frånvaro av en ordinarie PP-spelare
+  (>= 2 min PP-istid) -> lagets props bara skuggspel ("teammate_out"). Skadelista = ESPN (NHL).
+- **Drift**: `nhl_pipeline.NHL_PROPS_LIVE_MARKETS` TOM -> allt skuggspel; samma stealth som NBA-props
+  (30-90 min före start, edge 3.2-10 %, 1/match, GEMENSAM dagskvot 3 för NBA- och NHL-props, 1 %-tak).
+  Rättning mot NHL:s officiella rader (`src/props/nhl_grader.py`), match_id "<ESPN>:<NHL-spelare>:<NHL-match>".
+  Sajt: sportknappen "NHL-props" (matchvyn visar spelarens skott live ur ESPN:s box). Sheets/Code.gs
+  har ingen routning för sport 'nhlprops' - krävs innan en marknad går live.
+- **Buggfix (gäller NBA också)**: `espn_fetcher.fetch_upcoming_matches` läste bara dagens amerikanska
+  datum efter midnatt UTC -> kvällens sena västkustmatcher (02-04 UTC, mitt i props-fönstret)
+  försvann. Nu läses även föregående datum (verifierat live: Pelicans-Kings, Canadiens-Mammoth).
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.

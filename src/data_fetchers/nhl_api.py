@@ -208,6 +208,19 @@ def fetch_goalies(abbrev: str, fetch: Optional[FetchJson] = None) -> list[dict]:
     return out
 
 
+def fetch_skaters(abbrev: str, fetch: Optional[FetchJson] = None) -> list[dict]:
+    """Lagets utespelare i nuvarande trupp: [{id, name, pos}] (NHL-props: Kambis namn -> NHL-id)."""
+    data = (fetch or http_get_json)(ROSTER_URL.format(abbrev=abbrev))
+    out = []
+    for group in ("forwards", "defensemen"):
+        for p in (data or {}).get(group) or []:
+            first = (p.get("firstName") or {}).get("default") or ""
+            last = (p.get("lastName") or {}).get("default") or ""
+            if p.get("id") and (first or last):
+                out.append({"id": int(p["id"]), "name": f"{first} {last}".strip(), "pos": p.get("positionCode") or ""})
+    return out
+
+
 def nhl_season_of(day: date) -> int:
     """20262027 för en dag i säsongen 2026-27 (säsongen räknas från 1 september)."""
     y = day.year if day.month >= 9 else day.year - 1

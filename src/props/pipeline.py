@@ -251,7 +251,8 @@ def evaluate_game(game: GameInputs, project: Callable, games_of: Callable[[str],
 
 
 def select_game(decisions: list[DecisionResult], reasons: dict[str, str], in_window: bool,
-                day_quota_left: int) -> tuple[list[DecisionResult], list[DecisionResult]]:
+                day_quota_left: int, live_markets: Optional[frozenset[str]] = None,
+                ) -> tuple[list[DecisionResult], list[DecisionResult]]:
     """(riktiga förslag, skuggspel) för EN match: högst ett spel per match. Riktigt förslag bara i
     tidsfönstret, för en bevisad marknad, utan blockerande skäl och inom dagskvoten."""
     if not in_window:
@@ -259,7 +260,8 @@ def select_game(decisions: list[DecisionResult], reasons: dict[str, str], in_win
     passes = sorted((d for d in decisions if d.stealth_status == "PASS"), key=lambda d: -d.edge_pct)
     if passes:
         best = passes[0]
-        reason = reasons.get(best.match_id) or (None if best.market[5:] in PROPS_LIVE_MARKETS else "unvalidated")
+        live = PROPS_LIVE_MARKETS if live_markets is None else live_markets
+        reason = reasons.get(best.match_id) or (None if best.market[5:] in live else "unvalidated")
         if reason is None and day_quota_left <= 0:
             reason = "quota"
         if reason is None:
@@ -274,14 +276,17 @@ def in_bet_window(start: datetime, now: datetime) -> bool:
     return start - WINDOW_EARLIEST <= now <= start - WINDOW_LATEST
 
 
+PROPS_SPORTS: tuple[str, ...] = ("props", "nhlprops")   # gemensam dagskvot: stealth gäller kontot, inte sporten
+
+
 def props_today(db: DatabaseManager, start: datetime) -> int:
-    """Riktiga props-förslag/spel med matchstart samma svenska dag som `start` (kandidatmatchens start -
-    nattmatcherna 01-04 har fönster som korsar midnatt, så "idag" vore fel dag; granskningsfynd)."""
+    """Riktiga props-förslag/spel (NBA + NHL) med matchstart samma svenska dag som `start` (kandidatmatchens
+    start - nattmatcherna 01-04 har fönster som korsar midnatt, så "idag" vore fel dag; granskningsfynd)."""
     day = start.astimezone(_SWE).date()
     n = 0
     for status in ("SUGGESTED", "PENDING", "WON", "LOST", "VOID"):
         for r in db.get_matches_by_status(status):
             st = parse_utc(r.get("start_time"))
-            if r.get("sport") == "props" and not r.get("is_shadow") and st and st.astimezone(_SWE).date() == day:
+            if r.get("sport") in PROPS_SPORTS and not r.get("is_shadow") and st and st.astimezone(_SWE).date() == day:
                 n += 1
     return n

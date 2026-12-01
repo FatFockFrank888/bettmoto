@@ -235,6 +235,7 @@ table.box tr.tot td { font-weight: 700; color: var(--text-dim); }
       <button data-sport="tennis">Tennis</button>
       <button data-sport="props">Props</button>
       <button data-sport="nhl">NHL</button>
+      <button data-sport="nhlprops">NHL-props</button>
     </div>
     <div class="spacer"></div>
     <span class="offline" id="offline">Offline – visar senast hämtade data</span>
@@ -274,7 +275,9 @@ const WEBHOOK_URL = "__WEBHOOK_URL__";
 const TAKE_SECRET = "__TAKE_SECRET__";
 const MARKET = {h2h: "Matchvinnare", spreads: "Handikapp", totals: "Totalt",
   prop_pts: "Poäng", prop_reb: "Returer", prop_ast: "Assist", prop_fg3m: "Trepoängare", prop_pr: "Poäng + returer",
-  prop_pa: "Poäng + assist", prop_ra: "Returer + assist", prop_pra: "P + R + A"};
+  prop_pa: "Poäng + assist", prop_ra: "Returer + assist", prop_pra: "P + R + A",
+  prop_sog: "Skott på mål", prop_ppp: "Powerplay-poäng"};
+const isHockey = () => sport === "nhl" || sport === "nhlprops";
 const isProp = b => String(b.market || "").startsWith("prop_");
 const gameOf = b => String(b.match_id || "").split(":")[0];
 const BOOK = {paf: "Paf", svenskaspel: "Svenska Spel", atg: "ATG"};
@@ -282,7 +285,7 @@ const STATUS = {SUGGESTED: "FÖRSLAG", PENDING: "ÖPPET", WON: "VUNNET", LOST: "
 // Direktlänkar (t.ex. från Telegram): ?sport=tennis#analys öppnar rätt sport och flik direkt.
 const VIEWS = ["spel", "analys", "bokforing", "skugga", "modell"];
 const CAT = {taken: "Tagen", untaken: "Ej tagen", withdrawn: "Indragen", open: "Öppen"};
-let sport = ["tennis", "props", "nhl"].includes(new URLSearchParams(location.search).get("sport"))
+let sport = ["tennis", "props", "nhl", "nhlprops"].includes(new URLSearchParams(location.search).get("sport"))
   ? new URLSearchParams(location.search).get("sport") : "nba";
 let view = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "spel";
 let data = null;
@@ -294,7 +297,7 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "
 const kr = v => v == null ? "–" : `${v > 0 ? "+" : ""}${Math.round(v).toLocaleString("sv-SE")} kr`;
 const pct = (v, d = 1) => v == null ? "–" : `${v.toFixed(d)} %`;
 const sign = v => v > 0 ? "pos" : v < 0 ? "neg" : "";
-const unit = () => sport === "tennis" ? "games" : sport === "nhl" ? "mål" : "poäng";
+const unit = () => sport === "tennis" ? "games" : isHockey() ? "mål" : "poäng";
 function when(iso) {
   if (!iso) return "";
   const d = new Date(iso);
@@ -390,7 +393,7 @@ function renderLive() {
 // livescoren + spelarnas värden ur BettMotos databas. Inget visas som ESPN/databasen inte har.
 // NHL (2026-12-01): ESPN:s hockey-summary, samma öppna CORS (verifierat) - perioder, skott, powerplay,
 // utespelare (mål/assist/skott/istid/PP-istid) och målvakter (skott emot/räddningar).
-const ESPN_SUMMARY = () => sport === "nhl" ? "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/summary?event="
+const ESPN_SUMMARY = () => isHockey() ? "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/summary?event="
   : "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=";
 const mv = {id: null, timer: null};
 const sheet = document.getElementById("sheet"), sheetBody = document.getElementById("sheet-body");
@@ -425,7 +428,25 @@ document.addEventListener("click", ev => {
 // Props: spelarens statistik just nu ur ESPN:s box score (samma labels som rättningen använder).
 const PROP_PARTS = {prop_pts: ["PTS"], prop_reb: ["REB"], prop_ast: ["AST"], prop_fg3m: ["3PT"], prop_pr: ["PTS", "REB"],
   prop_pa: ["PTS", "AST"], prop_ra: ["REB", "AST"], prop_pra: ["PTS", "REB", "AST"]};
+// NHL-props: skott på mål ur ESPN:s hockey-box (alla utespelarblock), spelaren slås upp på namn
+// (vi har NHL:s id, inte ESPN:s). Powerplay-poäng finns inte i ESPN:s box - ingen livestapel för dem.
+const normName = s => String(s || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+function nhlPropProgress(bet, box) {
+  const name = normName((bet.analysis || {}).player_name);
+  if (!box || !name || bet.market !== "prop_sog") return "";
+  for (const t of box.players || []) for (const blk of t.statistics || []) {
+    const labels = blk.labels || [], i = labels.indexOf("SOG");
+    const a = (blk.athletes || []).find(x => normName((x.athlete || {}).displayName) === name);
+    if (!a || i < 0) continue;
+    if (!(a.stats || []).length) return '<span class="track flat">Spelar inte</span>';
+    const v = parseInt(a.stats[i], 10) || 0, over = bet.pick === "Over";
+    const cls = over ? (v > bet.line ? "up" : "flat") : (v < bet.line ? "up" : "down");
+    return `<span class="track ${cls}">${v} skott nu</span>`;
+  }
+  return "";
+}
 function propProgress(bet, box) {
+  if (sport === "nhlprops") return nhlPropProgress(bet, box);
   const pid = (bet.analysis || {}).player_espn_id;
   if (!box || !pid || !PROP_PARTS[bet.market]) return "";
   for (const t of box.players || []) {
@@ -471,8 +492,8 @@ function cmpRow(label, lv, rv) {
     <div class="lbl">${esc(SV[label] || label)}</div>
     <div class="side r"><span class="v num">${esc(rv ?? "–")}</span><div class="cbar"><i style="width:${w(b)}%"></i></div></div></div>`;
 }
-const nbaLogo = t => t && t.abbreviation ? `https://a.espncdn.com/i/teamlogos/${sport === "nhl" ? "nhl" : "nba"}/500/${t.abbreviation.toLowerCase()}.png` : "";
-const periodLabel = i => sport === "nhl" ? (i < 3 ? "P" + (i + 1) : i === 3 ? "OT" : "SO") : (i < 4 ? "Q" + (i + 1) : "OT" + (i - 3));
+const nbaLogo = t => t && t.abbreviation ? `https://a.espncdn.com/i/teamlogos/${isHockey() ? "nhl" : "nba"}/500/${t.abbreviation.toLowerCase()}.png` : "";
+const periodLabel = i => isHockey() ? (i < 3 ? "P" + (i + 1) : i === 3 ? "OT" : "SO") : (i < 4 ? "Q" + (i + 1) : "OT" + (i - 3));
 
 function nbaMatchHtml(d, id) {
   const comp = ((d.header || {}).competitions || [])[0] || {};
@@ -504,7 +525,7 @@ function nbaMatchHtml(d, id) {
     const labels = hs.map(x => x.label).filter(l => l && val(as, l) != null);
     statsCard = labels.length ? `<div class="card"><h2 class="sec">Säsongssnitt</h2>${legend}${labels.map(l => cmpRow(l, val(hs, l), val(as, l))).join("")}</div>` : "";
   } else {
-    const want = sport === "nhl"
+    const want = isHockey()
       ? ["Shots", "Power Play Goals", "Power Play Opportunities", "Power Play Percentage", "Short Handed Goals", "Faceoffs Won",
          "Faceoff Win Percent", "Hits", "Blocked Shots", "Takeaways", "Giveaways", "Total Penalties", "Penalty Minutes"]
       : ["FG", "Field Goal %", "3PT", "Three Point %", "FT", "Free Throw %", "Rebounds", "Offensive Rebounds", "Assists", "Steals",
@@ -518,7 +539,7 @@ function nbaMatchHtml(d, id) {
       ${(t.leaders || []).map(c => { const l = (c.leaders || [])[0]; return l ? `<div class="ldr"><span>${esc(LEAD[c.displayName] || c.displayName)}: ${esc((l.athlete || {}).displayName || "")}</span><b>${esc(l.displayValue)}</b></div>` : ""; }).join("")}</div>`).join("")}
   </div></div>` : "";
   let playersCard = "";
-  if (state !== "pre" && sport === "nhl") playersCard = nhlPlayersHtml(box, home);
+  if (state !== "pre" && isHockey()) playersCard = nhlPlayersHtml(box, home);
   else if (state !== "pre") {
     const cols = ["MIN", "PTS", "REB", "AST", "3PT", "FG", "FT", "STL", "BLK", "TO", "PF", "+/-"];
     const isHome = t => t.team && String(t.team.id) === String(home.team.id);

@@ -44,6 +44,7 @@ from src.utils.net_utils import FetchJson, http_get_json
 log = logging.getLogger(__name__)
 
 GRADE_LOOKBACK_DAYS = 10   # hur långt bakåt vi letar efter PENDING-matchers facit
+_PROP_SPORTS = ("props", "nhlprops")   # spelarmarknader rättas av src/props/grader.py resp. nhl_grader.py
 
 
 @dataclass(frozen=True)
@@ -254,16 +255,16 @@ def grade_pending_bets(
               "expired": db.expire_stale_suggestions(now)}
     # Player props rättas av src/props/grader.py (box score per spelare) - inte här.
     pending = [r for r in db.get_matches_by_status("PENDING") + db.get_matches_by_status("SHADOW")
-               if r.get("sport") != "props"]
+               if r.get("sport") not in _PROP_SPORTS]
     # Ej tagna/indragna förslag rättas också (hypotetiskt utfall, src/suggestion_ledger.py) - de är botens
     # rekommendationer även om användaren inte tog dem.
-    untaken = [r for r in db.get_untaken_to_grade() if r.get("sport") != "props"
+    untaken = [r for r in db.get_untaken_to_grade() if r.get("sport") not in _PROP_SPORTS
                and (st := parse_utc(r.get("start_time"))) is not None
                and now - timedelta(days=GRADE_LOOKBACK_DAYS) <= st <= now]
 
     # Modell mot marknad: huvudlinjer vars match har startat rättas med samma logik (db.line_snapshots).
     snapshots = [r for r in db.get_line_snapshots(status="OPEN")
-                 if r.get("sport") != "props" and (st := parse_utc(r.get("start_time"))) is not None
+                 if r.get("sport") not in _PROP_SPORTS and (st := parse_utc(r.get("start_time"))) is not None
                  and now - timedelta(days=GRADE_LOOKBACK_DAYS) <= st <= now]
     ids_by_espn_sport: dict[str, set[str]] = {}
     for bet in pending + snapshots + untaken:

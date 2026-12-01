@@ -28,14 +28,39 @@ def main() -> None:
     ap.add_argument("--to", dest="end", default=None)
     ap.add_argument("--db", default=str(BACKTEST_DB), help="databasfil (parallella hämtningar: en fil per säsong)")
     ap.add_argument("--merge", nargs="*", default=None, help="slå ihop dessa databasfiler in i --db och avsluta")
+    ap.add_argument("--players", nargs=2, type=int, default=None, metavar=("I", "N"),
+                    help="hämta spelarrader för matchdagarna, del I av N (till --db)")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     db = DatabaseManager(args.db)
     if args.merge is not None:
         for f in args.merge:
-            for rec in DatabaseManager(f).get_nhl_games():
+            part = DatabaseManager(f)
+            for rec in part.get_nhl_games():
                 db.save_nhl_game(rec)
-        logging.info("sammanslaget: %d matcher i %s", len(db.nhl_game_ids()), args.db)
+            rows = part.get_nhl_player_games()
+            by_day: dict[str, list] = {}
+            for r in rows:
+                by_day.setdefault(r["game_date"], []).append(r)
+            for day in part.nhl_player_days():
+                db.save_nhl_player_day(day, by_day.get(day, []))
+        logging.info("sammanslaget: %d matcher, %d spelardagar i %s", len(db.nhl_game_ids()),
+                     len(db.nhl_player_days()), args.db)
+        return
+    if args.players is not None:
+        # Spelarrader (NHL-props) för matchdagarna i backtest-databasen - del i av n (parallella körningar).
+        from src.data_fetchers.nhl_stats import fetch_day, game_day_et
+        i, n = args.players
+        days = sorted({game_day_et(r["start_utc"]) for r in DatabaseManager(BACKTEST_DB).get_nhl_games()})
+        mine = [d for k, d in enumerate(days) if k % n == i and d.isoformat() not in db.nhl_player_days()]
+        logging.info("del %d/%d: %d matchdagar", i, n, len(mine))
+        for d in mine:
+            rows = fetch_day(d)
+            if rows is None:
+                logging.warning("%s ofullständig - hoppar över", d)
+                continue
+            db.save_nhl_player_day(d.isoformat(), rows)
+        logging.info("del %d/%d klar: %d dagar", i, n, len(db.nhl_player_days()))
         return
     start = date.fromisoformat(args.start)
     end = date.fromisoformat(args.end) if args.end else utc_today()

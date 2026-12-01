@@ -38,6 +38,8 @@ NHL_SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/score
 NBA_TEAMS_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams"
 NBA_ROSTER_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams/{team_id}/roster"
 NBA_INJURIES_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries"
+# NHL (verifierat live 2026-12-01): samma format, 30 lag, status t.ex. "Injured Reserve"/"Day-To-Day".
+NHL_INJURIES_URL = "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/injuries"
 NBA_GAMELOG_URL = "https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/{player_id}/gamelog"
 TENNIS_SINGLES_SLUG = {"atp": "mens-singles", "wta": "womens-singles"}
 
@@ -76,7 +78,11 @@ def fetch_upcoming_matches(
     end = now + timedelta(hours=window_hours)
     out: list[UpcomingMatch] = []
     seen_ids: set[str] = set()
-    day = now
+    # ESPN:s datum är AMERIKANSKA: kvällens sena västkustmatcher (02-04 UTC) ligger på föregående datum.
+    # Utan föregående dag försvann de ur analysen efter midnatt UTC (verifierat live 2026-12-01:
+    # Pelicans-Kings 03:00 UTC och Canadiens-Mammoth 02:30 UTC saknades kl. 01:15 UTC). Starttiden
+    # filtreras ändå mot [now, end] nedan.
+    day = now - timedelta(days=1)
     while day.date() <= end.date():
         ymd = day.strftime("%Y%m%d")
         data = fetch(scoreboard_url(sport, ymd))
@@ -385,10 +391,22 @@ class NbaInjuryReport:
     date: Optional[datetime]
 
 
+def fetch_nhl_injuries(fetch: FetchJson = http_get_json) -> Optional[list[NbaInjuryReport]]:
+    """ESPN:s NHL-skadelista (samma tolkning som NBA). None = kunde inte hämtas (skilt från en tom lista)."""
+    data = fetch(NHL_INJURIES_URL)
+    if not isinstance(data, dict) or not isinstance(data.get("injuries"), list):
+        return None
+    return _parse_injuries(data)
+
+
 def fetch_nba_injuries(fetch: FetchJson = http_get_json) -> list[NbaInjuryReport]:
     data = fetch(NBA_INJURIES_URL)
     if data is None:
         return []
+    return _parse_injuries(data)
+
+
+def _parse_injuries(data: dict) -> list[NbaInjuryReport]:
     out = []
     for team in data.get("injuries") or []:
         team_name = team.get("displayName", "")

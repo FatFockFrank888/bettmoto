@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 QUEUE_KEY = "result_queue"
 MAX_ATTEMPTS = 48          # = ett dygn med en körning var 30:e minut
 _ICON = {"WON": "✅ VUNNET", "LOST": "❌ FÖRLORAT", "VOID": "↩️ VOID"}
-_SPORT = {"nba": "NBA", "tennis": "tennis", "props": "props", "nhl": "NHL"}
+_SPORT = {"nba": "NBA", "tennis": "tennis", "props": "props", "nhl": "NHL", "nhlprops": "NHL-props"}
 
 
 def score_line(comp: dict, sport: str) -> Optional[str]:
