@@ -448,6 +448,23 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   datum efter midnatt UTC -> kvällens sena västkustmatcher (02-04 UTC, mitt i props-fönstret)
   försvann. Nu läses även föregående datum (verifierat live: Pelicans-Kings, Canadiens-Mammoth).
 
+## 24. FOTBOLLSSTUDIEN: SLÅR MODELLEN STÄNGNINGEN? NEJ (2026-12-01) - INGET LIVEFLÖDE
+- **Data**: football-data.co.uk (gratis CSV, `src/data_fetchers/football_data.py`, cache data/raw/football/):
+  44 264 matcher, 16 ligor (E0-E3, SC0, D1-D2, I1-I2, SP1-SP2, F1-F2, N1, B1, P1), 2019/20-2026/27, med
+  skott på mål och stängningsodds (snitt alla säsonger, Pinnacle t.o.m. hösten 2025, Ö/U 2.5, AH).
+  xG finns bara innevarande säsong -> kan inte backtestas än.
+- **Modell** (`src/models/football_model.py`): samma ridge-Poisson-motor som NHL; mål- och skott x avslut-
+  modell, uppflyttade lag med uppmätt nivå, Dixon-Coles per liga, exakt resultatfördelning (1X2, Ö/U, AH
+  inkl. kvartslinjer). Studie: `scripts/football_study.py` (--tune på 2022-23, test 2023-08 -> idag).
+- **Resultat (test, 20 285 matcher, aldrig sedda vid valet)**: modellen är SÄMRE än stängningen i ALLA
+  16 ligor - 1X2 -0.0205 ± 0.0022 log-loss (≈ -19 SE), Ö/U 2.5 -0.0113 ± 0.0018. Optimal blandningsvikt
+  för modellen (vald på 2022-23) = 0.0: modellen tillför ingen information som stängningen saknar,
+  inte heller i lägre ligor. Spelsimulering (edge 3.2-11 % mot snittpriset): ROI -5 till -9 % och
+  "värde mot Pinnacles stängning" -5.5/-6.5 % - edgarna var illusioner.
+- **Beslut**: ingen fotboll i drift. Kan prövas igen när xG-historik finns (football-data har xG från
+  2026-27) eller med annan data - studien körs om med samma skript. Prisskillnader mellan snittpris och
+  Pinnacle är prisjakt/CLV och strider mot stealth-regeln - inte en väg vi tar.
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.
