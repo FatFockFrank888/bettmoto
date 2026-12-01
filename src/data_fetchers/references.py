@@ -24,6 +24,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
@@ -375,12 +376,14 @@ def _same_name(a: str, b: str) -> bool:
 
 
 # ---------------------------------------------------------------- matchning mot våra matcher
+@lru_cache(maxsize=50000)
 def _norm(s: str) -> str:
     import unicodedata
     s = unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower()
     return re.sub(r"[^a-z0-9 ]+", " ", s).strip()
 
 
+@lru_cache(maxsize=50000)
 def _tennis_parts(name: str) -> tuple[str, Optional[str]]:
     """(efternamn, förnamnets initial) ur 'Jannik Sinner', 'Sinner J', 'J. Sinner', 'De Minaur A'.
     Efternamn = sista ordet med fler än en bokstav; initial = ett ensamt tecken, annars första ordets
@@ -400,7 +403,8 @@ _TEAM_NOISE = ("fc", "cf", "afc", "sc", "ac", "ssc", "as", "tsg", "vfb", "vfl", 
 _TEAM_MARKER_WORDS = {"women", "w", "ii", "b", "reserve", "reserves", "youth", "academy", "olympic"}
 
 
-def _team_markers(name: str) -> set[str]:
+@lru_cache(maxsize=50000)
+def _team_markers(name: str) -> frozenset[str]:
     """Ungdoms-/dam-/B-lagsmarkörer som ord: 'u21', 'u 21', 'women', 'ii', 'b' ..."""
     toks = _norm(name).split()
     out = {t for t in toks if t in _TEAM_MARKER_WORDS}
@@ -412,9 +416,10 @@ def _team_markers(name: str) -> set[str]:
             age = toks[i + 1]
         if age is not None and 15 <= int(age) <= 23:
             out.add("u" + str(int(age)))
-    return out
+    return frozenset(out)
 
 
+@lru_cache(maxsize=50000)
 def team_key(name: str) -> str:
     return " ".join(t for t in _norm(name).split() if t not in _TEAM_NOISE)
 

@@ -41,6 +41,9 @@ VALUE_BUCKETS = ((0.01, 0.02), (0.02, 0.04), (0.04, 0.07), (0.07, 0.15))
 REF_SPORTS = ("nba", "nhl", "tennis", "soccer")
 SOCCER_HOURS = 24.0
 SOCCER_MAX_EVENTS = 150        # Kambi-anrop: 2 per match (Paf + Svenska Spel)
+# Tidsbudget: alla körningar delar kö med "Ta spelet" (bet-taken.yml) - fotbollen får aldrig göra live-körningen
+# lång (första versionen: 13.5 min). Närmast avspark först; resten tas nästa körning (var 30:e min).
+SOCCER_TIME_BUDGET_S = 180.0
 
 
 def _key(market: str, side: str, line: Optional[float]) -> tuple[str, str, int]:
@@ -318,9 +321,13 @@ def collect(db: DatabaseManager, now: Optional[datetime] = None, book: Optional[
                         bankroll_sek=bankroll_sek, telegram_token=telegram_token, telegram_chat_id=telegram_chat_id)
     total: dict[str, Any] = {"matches": 0, "refs": 0, "with_ref": 0, "candidates": 0, "disagree": 0,
                              "suggested": 0, "withdrawn": 0, "errors": 0}
+    import time
+    timing: dict[str, float] = {}
     for sport in sports:
+        t_sport = time.monotonic()
         if sport == "soccer":
             _collect_soccer(db, book, now, ctx, total)
+            timing[sport] = round(time.monotonic() - t_sport, 1)
             continue
         for kkey in (("atp", "wta") if sport == "tennis" else (sport,)):
             try:
@@ -357,7 +364,9 @@ def collect(db: DatabaseManager, now: Optional[datetime] = None, book: Optional[
                 except Exception:
                     log.exception("Referenser: fel i %s %s - fortsätter.", kkey, m.event_id)
                     total["errors"] += 1
+        timing[sport] = round(time.monotonic() - t_sport, 1)
     total["sources"] = dict(book.status)
+    total["seconds"] = timing
     if ctx:
         total["live_markets"] = sorted(ctx.live)
         total["weights"] = {s: round(v, 3) for s, v in ctx.weights.items()}
@@ -383,7 +392,12 @@ def _collect_soccer(db: DatabaseManager, book: RefBook, now: datetime, ctx: Opti
                      for q in refs.values())]
     total["soccer_kambi_events"] = len(events)
     total["soccer_with_ref"] = len(wanted)
+    import time
+    t0 = time.monotonic()
     for ev in wanted[:SOCCER_MAX_EVENTS]:
+        if time.monotonic() - t0 > SOCCER_TIME_BUDGET_S:
+            total["soccer_budget_stop"] = total.get("soccer_budget_stop", 0) + 1
+            continue
         try:
             lines = kf.fetch_lines(ev)
             if not lines:
