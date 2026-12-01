@@ -185,6 +185,21 @@ def _tennis_profiles(db: DatabaseManager, names: set[str]) -> dict[str, dict[str
     return out
 
 
+MVM_MIN_LINES = 300     # bevisregeln (CLAUDE.md avsnitt 20/22/23): ingen slutsats förrän så många rättade linjer
+
+
+def mvm_verdict(s: dict[str, Any]) -> str:
+    """'model' / 'market' / 'unsure' / 'too_few' - samma regel på sajten och i morgonsammanfattningen."""
+    if not s.get("n"):
+        return "too_few"
+    se = s.get("edge_se")
+    if se is None or abs(s["edge_logloss"]) <= 2 * se:
+        return "unsure"
+    if s["n"] < MVM_MIN_LINES:
+        return "too_few"
+    return "model" if s["edge_logloss"] > 0 else "market"
+
+
 def model_vs_market(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
     """Modell mot marknad på rättade huvudlinjer (WON/LOST; push/void räknas inte). Samma utfall
     bedöms av båda - den med lägst log-loss/Brier förutsäger bäst. `edge_logloss` = marknadens minus
@@ -211,8 +226,11 @@ def model_vs_market(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
             "edge_logloss": mean_d, "edge_se": sd / math.sqrt(n) if n > 1 else None,
         }
 
-    return {"total": stats(snapshots),
-            "by_market": {m: stats([r for r in snapshots if r["market"] == m]) for m in _markets(snapshots)}}
+    def with_verdict(s: dict[str, Any]) -> dict[str, Any]:
+        return {**s, "verdict": mvm_verdict(s)} if s.get("n") else s
+
+    return {"total": with_verdict(stats(snapshots)),
+            "by_market": {m: with_verdict(stats([r for r in snapshots if r["market"] == m])) for m in _markets(snapshots)}}
 
 
 def _sport_payload(db: DatabaseManager, sport: str, live_scores: list[ef.LiveScore], now: datetime) -> dict[str, Any]:

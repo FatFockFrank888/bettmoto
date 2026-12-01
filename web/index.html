@@ -958,7 +958,9 @@ function mvmHtml(M) {
     <td class="r">${s.model_logloss.toFixed(4)}</td><td class="r">${s.market_logloss.toFixed(4)}</td>
     <td class="r ${s.edge_logloss > 0 ? "pos" : "neg"}">${s.edge_logloss > 0 ? "+" : ""}${s.edge_logloss.toFixed(4)}</td>
     <td class="r">${s.edge_se != null ? "± " + (2 * s.edge_se).toFixed(4) : "–"}</td>
-    <td>${s.edge_se != null && Math.abs(s.edge_logloss) > 2 * s.edge_se ? (s.edge_logloss > 0 ? "Modellen bättre" : "Marknaden bättre") : "Ej säkert än"}</td></tr>`;
+    <td>${({model: "Modellen bättre", market: "Marknaden bättre", unsure: "Ej säkert än",
+           too_few: `För få linjer (${s.n}/300)`})[s.verdict] || (s.edge_se != null && Math.abs(s.edge_logloss) > 2 * s.edge_se
+           ? (s.edge_logloss > 0 ? "Modellen bättre" : "Marknaden bättre") : "Ej säkert än")}</td></tr>`;
   return `<div class="card mt"><h2 class="sec">Modell mot marknad <span class="n">${M.total.n} rättade huvudlinjer</span></h2>
     <div class="tablewrap"><table>
       <tr><th>Marknad</th><th class="r">Linjer</th><th class="r">Log-loss modell</th><th class="r">Log-loss marknad</th>

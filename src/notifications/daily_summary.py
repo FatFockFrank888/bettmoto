@@ -63,8 +63,8 @@ def build_summary(db: DatabaseManager, now: Optional[datetime] = None) -> str:
             lines.append(f"Hittills: {total['n']} avgjorda · träff {hit} · ROI {roi} · {_kr(total['profit_sek'])}")
         mvm = model_vs_market(db.get_line_snapshots(sport=sport))["total"]
         if mvm["n"]:
-            se = mvm.get("edge_se")
-            verdict = ("modellen bättre" if mvm["edge_logloss"] > 0 else "marknaden bättre")                 if se is not None and abs(mvm["edge_logloss"]) > 2 * se else "ej säkert än"
+            verdict = {"model": "modellen bättre", "market": "marknaden bättre", "unsure": "ej säkert än",
+                       "too_few": f"för få linjer, {mvm['n']}/300"}[mvm.get("verdict") or "unsure"]
             lines.append(f"Modell mot marknad: {mvm['n']} linjer, log-loss {mvm['model_logloss']:.3f} mot "
                          f"{mvm['market_logloss']:.3f} ({verdict})")
         if shadow_total["n"]:
