@@ -201,6 +201,26 @@ def mode_update_db(db: DatabaseManager, stat_api_key: Optional[str] = None) -> N
         random_delay()
     else:
         log.warning("update-db: STAT_API_KEY saknas - NBA-ligasnitt uppdaterades inte.")
+    mode_update_nhl(db)
+
+
+# Första körningen hämtar en hel säsongs bakgrund (~1 s per match hos NHL:s API) - högst så här
+# många matcher per körning, nyaste först, så att en update-db aldrig blockerar kön länge.
+NHL_UPDATE_MAX_GAMES = 400
+
+
+def mode_update_nhl(db: DatabaseManager, now: Optional[datetime] = None) -> None:
+    """NHL-historik (src/data_fetchers/nhl_api.py): förra säsongen + innevarande, bara nya matcher.
+    Får aldrig fälla resten av update-db."""
+    from src.data_fetchers import nhl_api
+    now = now or datetime.now(timezone.utc)
+    try:
+        season = nhl_api.nhl_season_of(now.date())
+        start = nhl_api.season_start(season - 10001)
+        counts = nhl_api.update_nhl_games(db, start, now.date(), max_games=NHL_UPDATE_MAX_GAMES)
+        log.info("update-db: NHL-matcher %s (totalt %d sparade).", counts, len(db.nhl_game_ids()))
+    except Exception:
+        log.exception("update-db: NHL-historiken kunde inte uppdateras - försöker igen nästa körning.")
 
 
 def _props_graded_hook(db: DatabaseManager, webhook_url: Optional[str], webhook_secret: Optional[str]):
@@ -351,7 +371,8 @@ def _relevant_injury_facts(facts: list, *names: str) -> list:
     return [f for f in facts if normalize_name(f.entity_name) in targets]
 
 
-def _snapshot_main_lines(db: DatabaseManager, decisions: list, side_a_name: str) -> None:
+def _snapshot_main_lines(db: DatabaseManager, decisions: list, side_a_name: str,
+                         now: Optional[datetime] = None) -> None:
     """Modell mot marknad: ETT utfall per huvudlinje sparas för utvärdering (db_manager.line_snapshots):
     sida a (hemmalaget/spelare A) för h2h och handikapp, Över för totalen - motsatt sida är samma
     information speglad och skulle bara dubbelräknas."""
@@ -360,7 +381,7 @@ def _snapshot_main_lines(db: DatabaseManager, decisions: list, side_a_name: str)
              "start_time": d.start_time}
             for d in decisions if d.is_main_line and d.pick in (side_a_name, "Over")]
     try:
-        db.upsert_line_snapshots(rows)
+        db.upsert_line_snapshots(rows, now=now) if now is not None else db.upsert_line_snapshots(rows)
     except Exception:
         log.exception("Kunde inte spara huvudlinjer för utvärdering - påverkar inte spelen.")
 
@@ -987,6 +1008,190 @@ def mode_live_nba(
     return counts
 
 
+# ------------------------------------------------------------------------------------------- NHL
+# NHL (2026-12-01): BARA SKUGGSPEL per marknad tills modell mot marknad (line_snapshots, sport 'nhl')
+# visar att modellen slår Kambis deviggade pris för JUST den marknaden (> 2 SE, >= 300 linjer) - samma
+# bevisregel som props. Backtestet (CLAUDE.md avsnitt 22): moneyline/puckline slår baslinjen klart,
+# totaler inte; puckline/totaler hade 2-4 procentenheters säsongsbunden snedvridning. Tom = allt skugga.
+NHL_LIVE_MARKETS: set[str] = set()
+NHL_HISTORY_DAYS = 500          # så långt bakåt NHL-matcher läses ur databasen (fönster + marginal)
+
+
+def _nhl_team_index(records: list[dict]) -> dict[str, str]:
+    """{normaliserat lagnamn: NHL-förkortning} - senaste namnet per förkortning vinner (flyttade lag)."""
+    latest: dict[str, str] = {}
+    for r in records:
+        latest[r["home"]] = r.get("home_name") or latest.get(r["home"], "")
+        latest[r["away"]] = r.get("away_name") or latest.get(r["away"], "")
+    return {normalize_name(name): abbr for abbr, name in latest.items() if name}
+
+
+def _nhl_recent_games(records: list[dict], abbr: str, n: int = 10) -> list:
+    from src.analysis.recent_form import GameRow
+    rows = []
+    for r in reversed(records):
+        if abbr not in (r["home"], r["away"]):
+            continue
+        home = r["home"] == abbr
+        d = r["start_utc"][:10]
+        own, opp = (r["final"][0], r["final"][1]) if home else (r["final"][1], r["final"][0])
+        rows.append(GameRow(label=f"{d[8:10]}/{d[5:7]} {'vs' if home else '@'} {r['away'] if home else r['home']}",
+                            own=int(own), opp=int(opp)))
+        if len(rows) >= n:
+            break
+    return rows
+
+
+def _nhl_goalie(comp: dict, abbr: str, fitted, roster_cache: dict) -> tuple[list[tuple[Optional[int], float]], Optional[str], list[str]]:
+    """(målvaktsscenarier, namn, riskflaggor). ESPN:s troliga startmålvakt kopplas till NHL-id via lagets
+    aktuella trupp (rapidfuzz >= 88 %). Okänd/okopplad -> blandning över lagets senaste starter."""
+    from src.data_fetchers import nhl_api
+    prob = comp.get("probable_goalie")
+    team = comp.get("name", abbr)
+    if prob and prob.get("name"):
+        if abbr not in roster_cache:
+            roster_cache[abbr] = nhl_api.fetch_goalies(abbr)
+        cands = {normalize_name(g["name"]): str(g["id"]) for g in roster_cache[abbr]}
+        hit = resolve_tennis_player(prob["name"], cands) if cands else None
+        if hit:
+            gid = int(hit[0])
+            flags = [] if gid in fitted.coef["gk"] else [
+                f"{team}: målvakt {prob['name']} saknar underlag i modellen (räknas som ligasnitt)"]
+            return [(gid, 1.0)], prob["name"], flags
+        return (fitted.goalie_mix(abbr) or [(None, 1.0)], None,
+                [f"{team}: trolig startmålvakt {prob['name']} kunde inte kopplas till NHL-truppen"])
+    return fitted.goalie_mix(abbr) or [(None, 1.0)], None, [f"{team}: ingen trolig startmålvakt hos ESPN ännu"]
+
+
+def mode_live_nhl(
+    db: DatabaseManager, bankroll_sek: float, telegram_token: Optional[str] = None,
+    telegram_chat_id: Optional[str] = None, now: Optional[datetime] = None,
+    fetch_upcoming=None, fetch_kambi=None, refresh_history: bool = True,
+) -> dict[str, int]:
+    """NHL: moneyline, puckline och totaler (inkl. förlängning/straffar) mot src/models/nhl_model.py.
+    a = hemmalaget, b = bortalaget (ESPN:s home/away). En marknad som inte finns i NHL_LIVE_MARKETS ger
+    bara skuggspel (skäl "unvalidated"); en okänd startmålvakt ger alltid bara skuggspel ("questionable")."""
+    from src.data_fetchers import nhl_api
+    from src.models import nhl_model
+    now = now or datetime.now(timezone.utc)
+    counts = {"analyzed": 0, "skipped_unresolved_team": 0, "skipped_no_odds": 0, "suggested": 0, "shadow": 0,
+              "lines_evaluated": 0, "goalie_unknown": 0, "errors": 0}
+    if refresh_history:
+        try:   # gårdagens matcher in direkt (billigt: ett schemaanrop + bara nya matcher)
+            nhl_api.update_nhl_games(db, (now - timedelta(days=3)).date(), now.date(), max_games=40)
+        except Exception:
+            log.exception("live (NHL): kunde inte uppdatera matchhistoriken - använder det som finns.")
+    records = db.get_nhl_games(since_utc=(now - timedelta(days=NHL_HISTORY_DAYS)).isoformat())
+    fitted = nhl_model.fit(records, now, nhl_model.LIVE_PARAMS)
+    if fitted is None:
+        log.warning("live (NHL): för lite matchhistorik (%d matcher) - kör --mode update-db.", len(records))
+        counts["skipped_no_history"] = 1
+        return counts
+    try:
+        upcoming = (fetch_upcoming or ef.fetch_upcoming_matches)("nhl", now, window_hours=36)
+    except Exception:
+        log.exception("live (NHL): fel vid hämtning av kommande matcher - avbryter.")
+        return counts
+    try:
+        kambi_matches = (fetch_kambi or kambi.fetch_matches)("nhl")
+    except Exception:
+        log.exception("live (NHL): fel vid hämtning av Kambi-odds - fortsätter utan odds.")
+        kambi_matches = {}
+    team_index = _nhl_team_index(records)
+    roster_cache: dict = {}
+    for match in upcoming:
+        try:
+            home = next((c for c in match.competitors if c.get("home_away") == "home"), None)
+            away = next((c for c in match.competitors if c.get("home_away") == "away"), None)
+            if home is None or away is None:
+                continue
+            hit_h, hit_a = resolve_tennis_player(home["name"], team_index), resolve_tennis_player(away["name"], team_index)
+            if hit_h is None or hit_a is None or hit_h[0] == hit_a[0]:
+                counts["skipped_unresolved_team"] += 1
+                continue
+            h_abbr, a_abbr = hit_h[0], hit_a[0]
+            hg, hg_name, hflags = _nhl_goalie(home, h_abbr, fitted, roster_cache)
+            ag, ag_name, aflags = _nhl_goalie(away, a_abbr, fitted, roster_cache)
+            goalie_unknown = hg_name is None or ag_name is None
+            dist = fitted.distribution(h_abbr, a_abbr, hg, ag)
+            lines = kambi.find_lines(kambi_matches, home["name"], away["name"], "nhl", near_time=match.start_time)
+            if not lines:
+                counts["skipped_no_odds"] += 1
+                if kambi_matches:
+                    _review_open_suggestions(db, match.event_id, [], "matchen finns inte längre hos bolagen",
+                                             telegram_token, telegram_chat_id, counts)
+                continue
+
+            def prob(ln: kambi.MarketLine):
+                if ln.market == "h2h":
+                    return dist.h2h(ln.side)
+                if ln.market == "spreads":
+                    return dist.spread(ln.side, ln.line)
+                return dist.total(ln.side, ln.line)
+
+            names = {"a": home["name"], "b": away["name"]}
+            games = {"a": _nhl_recent_games(records, h_abbr), "b": _nhl_recent_games(records, a_abbr)}
+            logos = {"a": ef.team_logo_url("nhl", home.get("abbr")), "b": ef.team_logo_url("nhl", away.get("abbr"))}
+
+            # Målvaktens effekt på MOTSTÅNDARENS förväntade mål (0-55 min) mot en ligasnittsmålvakt:
+            # hemmamålvakten påverkar bortalagets mål (index 1), bortamålvakten hemmalagets (index 0).
+            avg = fitted.expected_goals(h_abbr, a_abbr, None, None)
+            gks = {}
+            if hg_name is not None:
+                gks["gk_home"] = KeyFactor(f"Målvakt {hg_name} (insläppta mot snittmålvakt)",
+                                           fitted.expected_goals(h_abbr, a_abbr, hg[0][0], None)[1] - avg[1], " mål")
+            if ag_name is not None:
+                gks["gk_away"] = KeyFactor(f"Målvakt {ag_name} (insläppta mot snittmålvakt)",
+                                           fitted.expected_goals(h_abbr, a_abbr, None, ag[0][0])[0] - avg[0], " mål")
+            margin_kf = KeyFactor("Förväntad målskillnad (hemma)", dist.expected_margin_home, " mål")
+            total_kf = KeyFactor("Förväntade mål totalt", dist.expected_total, " mål")
+
+            def analysis(ln: kambi.MarketLine) -> dict:
+                pick = "a" if ln.market == "totals" else ln.side
+                opp = "b" if pick == "a" else "a"
+                if ln.market == "totals":
+                    expected = {"Förväntade mål (modell)": round(dist.expected_total, 2)}
+                else:
+                    m = dist.expected_margin_home if pick == "a" else -dist.expected_margin_home
+                    expected = {f"Förväntad målskillnad {names[pick]} (modell)": round(m, 2)}
+                payload = analysis_payload(ln.market, ln.side, ln.line, names[pick], names[opp],
+                                           games[pick], games[opp], expected, unit="mål")
+                payload["participants"] = [{"name": names[s], "logo": logos.get(s)} for s in ("a", "b")]
+                payload["context"] = {"goalies": {"home": hg_name, "away": ag_name}}
+                return payload
+
+            ctx = MatchContext(
+                match_id=match.event_id, sport="nhl", match_name=match.name, names=names,
+                start_time=match.start_time.isoformat(), bankroll_sek=bankroll_sek,
+                key_diagnostics={"h2h": {"margin": margin_kf, **gks}, "spreads": {"margin": margin_kf, **gks},
+                                 "totals": {"total": total_kf, **gks}},
+                extra_risk_flags=hflags + aflags, analysis_for=analysis,
+            )
+            decisions = evaluate_lines(lines, prob, ctx)
+            _snapshot_main_lines(db, decisions, home["name"], now=now)
+            counts["analyzed"] += 1
+            counts["lines_evaluated"] += len(decisions)
+            selection = select_bets(decisions)
+            if goalie_unknown:
+                counts["goalie_unknown"] += 1
+            blocked_picks = [d for d in selection.picks if goalie_unknown or d.market not in NHL_LIVE_MARKETS]
+            if blocked_picks:
+                reason = "questionable" if goalie_unknown else "unvalidated"
+                selection.shadows += [d.model_copy(update={"stealth_status": "REJECT_LOW_EDGE", "shadow_reason": reason})
+                                      for d in blocked_picks]
+                selection.notes.append("Okänd startmålvakt - bara skuggspel." if goalie_unknown
+                                       else "NHL-marknaden är inte bevisad mot marknaden än (NHL_LIVE_MARKETS) - skuggspel.")
+                selection.picks = [d for d in selection.picks if d not in blocked_picks]
+            blocked = anomaly_block(decisions) or ("startmålvakten är inte känd" if goalie_unknown else None)
+            _review_open_suggestions(db, match.event_id, decisions, blocked, telegram_token, telegram_chat_id, counts,
+                                     offered=_offered(lines, names))
+            _record_selection(selection, db, telegram_token, telegram_chat_id, counts, f"NHL {match.event_id}")
+        except Exception:
+            log.exception("live (NHL): oväntat fel vid analys av %s - hoppar över.", match.name)
+            counts["errors"] += 1
+    return counts
+
+
 _SWE_ZONE = ZoneInfo("Europe/Stockholm")
 SUMMARY_FALLBACK_AFTER = datetime.strptime("08:30", "%H:%M").time()
 REGRESSION_MAX_AGE = 26   # timmar - äldre än ett dygn + marginal = den dagliga uppdateringen har uteblivit
@@ -1156,13 +1361,14 @@ def mode_live_props(
 
 
 def _record_health(db: DatabaseManager, nba_counts: dict, tennis_counts: dict,
-                   telegram_token: Optional[str], telegram_chat_id: Optional[str]) -> None:
+                   telegram_token: Optional[str], telegram_chat_id: Optional[str],
+                   nhl_counts: Optional[dict] = None) -> None:
     """Drifthälsa (src/notifications/health.py): logga körningen och larma via Telegram vid systemfel.
     Får aldrig stoppa körningen."""
     try:
         from src.notifications import health
-        health.record_run(db, nba_counts, tennis_counts)
-        problems = health.detect_problems(nba_counts, tennis_counts)
+        health.record_run(db, nba_counts, tennis_counts, nhl=nhl_counts)
+        problems = health.detect_problems(nba_counts, tennis_counts, nhl_counts)
         if problems:
             log.warning("Drifthälsa: %s", [t for _, t in problems])
         if problems and telegram_token and telegram_chat_id:
@@ -1229,7 +1435,14 @@ def main() -> None:
                                                           telegram_chat_id=telegram_chat_id))
         except Exception:
             log.exception("live (props): oväntat fel - NBA/tennis påverkas inte.")
-        _record_health(db, nba_counts, tennis_counts, telegram_token, telegram_chat_id)
+        try:
+            nhl_counts = mode_live_nhl(db, bankroll_sek, telegram_token=telegram_token,
+                                       telegram_chat_id=telegram_chat_id)
+        except Exception:
+            log.exception("live (NHL): oväntat fel - övriga sporter påverkas inte.")
+            nhl_counts = {"errors": 1}
+        log.info("live (NHL): %s", nhl_counts)
+        _record_health(db, nba_counts, tennis_counts, telegram_token, telegram_chat_id, nhl_counts=nhl_counts)
         # Självläkning: kom ingen morgonsammanfattning (update-db kan ha kastats av GitHubs kö - en ny
         # väntande körning i samma concurrency-grupp ersätter den gamla), skickar live-körningen den.
         if telegram_token and telegram_chat_id and datetime.now(_SWE_ZONE).time() >= SUMMARY_FALLBACK_AFTER:

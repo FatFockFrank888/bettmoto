@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 QUEUE_KEY = "result_queue"
 MAX_ATTEMPTS = 48          # = ett dygn med en körning var 30:e minut
 _ICON = {"WON": "✅ VUNNET", "LOST": "❌ FÖRLORAT", "VOID": "↩️ VOID"}
-_SPORT = {"nba": "NBA", "tennis": "tennis", "props": "props"}
+_SPORT = {"nba": "NBA", "tennis": "tennis", "props": "props", "nhl": "NHL"}
 
 
 def score_line(comp: dict, sport: str) -> Optional[str]:
@@ -38,7 +38,7 @@ def score_line(comp: dict, sport: str) -> Optional[str]:
     def name(c: dict) -> Optional[str]:
         return (c.get("team") or {}).get("displayName") or (c.get("athlete") or {}).get("displayName")
 
-    if sport == "nba":
+    if sport in ("nba", "nhl"):    # NHL: slutresultat inkl. förlängning/straffläggning (ESPN:s score)
         by = {c.get("homeAway"): c for c in cs}
         home, away = by.get("home"), by.get("away")
         if home is None or away is None or not name(home) or not name(away):

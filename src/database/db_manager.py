@@ -141,6 +141,19 @@ CREATE TABLE IF NOT EXISTS props_gamelog_cache (
     games_json TEXT NOT NULL,
     fetched_at TEXT NOT NULL
 );
+
+-- NHL (2026-12-01): ett kompakt aggregat per avslutad grundseriematch ur NHL:s öppna API
+-- (src/data_fetchers/nhl_api.py:parse_play_by_play) - hämtas en gång, någonsin.
+CREATE TABLE IF NOT EXISTS nhl_games (
+    game_id INTEGER PRIMARY KEY,
+    season INTEGER NOT NULL,
+    start_utc TEXT NOT NULL,
+    home TEXT NOT NULL,
+    away TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    fetched_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_nhl_games_start ON nhl_games(start_utc);
 """
 
 PLAYER_COLUMNS: tuple[str, ...] = (
@@ -329,6 +342,30 @@ class DatabaseManager:
                 "SELECT avg_pace, avg_ortg FROM nba_league_averages WHERE season_id = ?", (season_id,)
             ).fetchone()
         return {"avg_pace": row["avg_pace"], "avg_ortg": row["avg_ortg"]} if row else None
+
+    # ------------------------------------------------------------------- NHL
+    def save_nhl_game(self, rec: Mapping[str, Any]) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO nhl_games (game_id, season, start_utc, home, away, record_json, fetched_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (int(rec["game_id"]), int(rec["season"]), rec["start_utc"], rec["home"], rec["away"],
+                 json.dumps(rec, ensure_ascii=False), utc_now_iso()))
+
+    def nhl_game_ids(self) -> set[int]:
+        with self.connect() as conn:
+            return {r[0] for r in conn.execute("SELECT game_id FROM nhl_games")}
+
+    def get_nhl_games(self, since_utc: Optional[str] = None, before_utc: Optional[str] = None) -> list[dict[str, Any]]:
+        """Sparade NHL-matcher (aggregaten) i starttidsordning, valfritt inom [since, before)."""
+        sql, args = "SELECT record_json FROM nhl_games WHERE 1=1", []
+        if since_utc:
+            sql, args = sql + " AND start_utc >= ?", args + [since_utc]
+        if before_utc:
+            sql, args = sql + " AND start_utc < ?", args + [before_utc]
+        with self.connect() as conn:
+            rows = conn.execute(sql + " ORDER BY start_utc, game_id", args).fetchall()
+        return [json.loads(r[0]) for r in rows]
 
     def get_nba_game_team_stats(self, game_id: int) -> Optional[dict[int, tuple]]:
         """{team_id: (pace, ortg, drtg, possessions)} för en sparad match, None om den inte finns."""

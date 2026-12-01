@@ -24,12 +24,17 @@ from src.utils.net_utils import FetchJson, http_get_json
 
 log = logging.getLogger(__name__)
 
-Sport = Literal["nba", "atp", "wta"]
+Sport = Literal["nba", "atp", "wta", "nhl"]
+TEAM_SPORTS: tuple[str, ...] = ("nba", "nhl")   # lagsporter: hemma/borta, slutresultat i competitor.score
 Tour = Literal["atp", "wta"]
 
 # Verifierad 2026-11-29 mot riktiga svar (se Fas 4-rapporten för fullständiga exempel).
 NBA_SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates={ymd}"
 TENNIS_SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/tennis/{tour}/scoreboard?dates={ymd}"
+# NHL (verifierat live 2026-12-01): competitor.score = SLUTRESULTAT inkl. straffläggningens avgörande
+# mål (UTA-NSH 6-5 "Final/SO", samma som NHL:s API och Kambi); kommande matcher har
+# competitor.probables[name="probableStartingGoalie"] med athlete.id/fullName.
+NHL_SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/scoreboard?dates={ymd}"
 NBA_TEAMS_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams"
 NBA_ROSTER_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams/{team_id}/roster"
 NBA_INJURIES_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries"
@@ -37,6 +42,14 @@ NBA_GAMELOG_URL = "https://site.web.api.espn.com/apis/common/v3/sports/basketbal
 TENNIS_SINGLES_SLUG = {"atp": "mens-singles", "wta": "womens-singles"}
 
 _PLAYER_ID_RE = re.compile(r"/id/(\d+)/")
+
+
+def scoreboard_url(sport: Sport, ymd: str) -> str:
+    if sport == "nba":
+        return NBA_SCOREBOARD.format(ymd=ymd)
+    if sport == "nhl":
+        return NHL_SCOREBOARD.format(ymd=ymd)
+    return TENNIS_SCOREBOARD.format(tour=sport, ymd=ymd)
 
 
 # ------------------------------------------------------------------ kommande matcher
@@ -66,8 +79,7 @@ def fetch_upcoming_matches(
     day = now
     while day.date() <= end.date():
         ymd = day.strftime("%Y%m%d")
-        url = NBA_SCOREBOARD.format(ymd=ymd) if sport == "nba" else TENNIS_SCOREBOARD.format(tour=sport, ymd=ymd)
-        data = fetch(url)
+        data = fetch(scoreboard_url(sport, ymd))
         if data is None:
             log.warning("ESPN scoreboard (%s) ej nåbar för %s", sport, ymd)
             day += timedelta(days=1)
@@ -87,7 +99,7 @@ def fetch_upcoming_matches(
 
 
 def _iter_match_competitions(sport: Sport, event: dict):
-    if sport == "nba":
+    if sport in TEAM_SPORTS:
         yield from event.get("competitions") or []
         return
     slug = TENNIS_SINGLES_SLUG[sport]
@@ -124,10 +136,12 @@ def _parse_upcoming(sport: Sport, event: dict, comp: dict) -> Optional[UpcomingM
                             # ESPN:s EGNA lagförkortning (t.ex. "gs", "ny") - krävs för logotyp-URL:en,
                             # som inte använder samma förkortningar som entity_resolver (GSW, NYK).
                             "abbr": (c.get("team") or {}).get("abbreviation")})
+        if sport == "nhl":   # ESPN:s troliga startmålvakt ({"id", "name"}) eller None
+            competitors[-1]["probable_goalie"] = _probable_goalie(c)
     if len(competitors) != 2:
         return None
     venue_city = None
-    if sport == "nba":
+    if sport in TEAM_SPORTS:
         venue_city = ((comp.get("venue") or {}).get("address") or {}).get("city")
     else:
         # Verifierat 2026-11-30 i riktiga svar: event.venue.displayName = "Brisbane, Australia",
@@ -179,6 +193,25 @@ def nba_logo_url(espn_abbr: Optional[str]) -> Optional[str]:
     return _NBA_LOGO_URL.format(abbr=espn_abbr.lower()) if espn_abbr else None
 
 
+def team_logo_url(sport: str, espn_abbr: Optional[str]) -> Optional[str]:
+    """NBA/NHL-logotyp ur ESPN:s CDN (NHL verifierat 2026-12-01: bos/nyr/uta -> 200)."""
+    if not espn_abbr or sport not in TEAM_SPORTS:
+        return None
+    return f"https://a.espncdn.com/i/teamlogos/{sport}/500/{espn_abbr.lower()}.png"
+
+
+def _probable_goalie(c: dict) -> Optional[dict]:
+    """ESPN:s troliga startmålvakt för en NHL-competitor (probables, name="probableStartingGoalie")."""
+    for p in c.get("probables") or []:
+        if not isinstance(p, dict) or p.get("name") != "probableStartingGoalie":
+            continue
+        ath = p.get("athlete") or {}
+        name = ath.get("fullName") or ath.get("displayName")
+        if name:
+            return {"id": str(ath.get("id") or p.get("playerId") or ""), "name": name}
+    return None
+
+
 def fetch_live_scores(sport: Sport, now: datetime, fetch: FetchJson = http_get_json) -> list[LiveScore]:
     """Matcher som PÅGÅR ("in"), startar inom LIVE_PRE_AHEAD ("pre") eller NYSS avslutats ("post",
     startade inom LIVE_POST_KEEP) - för livescore och matchvyn i gränssnittet, INTE för gradering
@@ -191,8 +224,7 @@ def fetch_live_scores(sport: Sport, now: datetime, fetch: FetchJson = http_get_j
     seen_ids: set[str] = set()
     for day in (now - timedelta(days=1), now, now + timedelta(days=1)):
         ymd = day.strftime("%Y%m%d")
-        url = NBA_SCOREBOARD.format(ymd=ymd) if sport == "nba" else TENNIS_SCOREBOARD.format(tour=sport, ymd=ymd)
-        data = fetch(url)
+        data = fetch(scoreboard_url(sport, ymd))
         if data is None:
             log.warning("ESPN scoreboard (%s) ej nåbar för %s (livescore) - hoppar över.", sport, ymd)
             continue
@@ -265,17 +297,17 @@ def _parse_live_score(sport: Sport, event: dict, comp: dict) -> Optional[LiveSco
             return None
 
     def _logo(c: dict) -> Optional[str]:
-        if sport != "nba":
+        if sport not in TEAM_SPORTS:
             return None
         abbr = (c.get("team") or {}).get("abbreviation")
-        return _NBA_LOGO_URL.format(abbr=abbr.lower()) if abbr else None
+        return team_logo_url(sport, abbr)
 
     home_name, away_name = _name(home), _name(away)
     cid = comp.get("id")
     if home_name is None or away_name is None or cid is None:
         return None
     period = status.get("period")
-    if sport == "nba":
+    if sport in TEAM_SPORTS:
         home_score, away_score = (_score(home), _score(away)) if state != "pre" else (None, None)
     else:
         home_score, away_score = ((_sets_won(home, away), _sets_won(away, home)) if (home.get("linescores") or away.get("linescores"))

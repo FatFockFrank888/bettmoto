@@ -25,15 +25,20 @@ ERROR_ALERT_MIN = 3
 _SWE = ZoneInfo("Europe/Stockholm")
 
 
-def record_run(db: DatabaseManager, nba: dict, tennis: dict, now: Optional[datetime] = None) -> None:
+def record_run(db: DatabaseManager, nba: dict, tennis: dict, now: Optional[datetime] = None,
+               nhl: Optional[dict] = None) -> None:
     now = now or datetime.now(timezone.utc)
     log = json.loads(db.get_setting(RUN_LOG_KEY) or "[]")
-    log.append({"t": now.isoformat(), "nba": nba, "tennis": tennis})
+    log.append({"t": now.isoformat(), "nba": nba, "tennis": tennis, "nhl": nhl or {}})
     db.set_setting(RUN_LOG_KEY, json.dumps(log[-RUN_LOG_KEEP:]))
 
 
-def detect_problems(nba: dict, tennis: dict) -> list[tuple[str, str]]:
+def detect_problems(nba: dict, tennis: dict, nhl: Optional[dict] = None) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
+    nhl = nhl or {}
+    if nhl.get("skipped_no_history"):
+        out.append(("nhl_no_history", "NHL analyseras inte: matchhistoriken från NHL:s API saknas "
+                                      "(den dagliga uppdateringen har inte körts?)."))
     if nba.get("skipped_no_regression"):
         out.append(("nba_no_regression", "NBA analyseras inte: regressionen mot ligasnittet saknas "
                                          "(den dagliga uppdateringen har inte körts)."))
@@ -43,7 +48,7 @@ def detect_problems(nba: dict, tennis: dict) -> list[tuple[str, str]]:
     if nba.get("skipped_no_stats", 0) >= 3 and not nba.get("analyzed"):
         out.append(("nba_no_stats", f"NBA: lagstatistik saknas för {nba['skipped_no_stats']} matcher "
                                     "(STAT-API svarar inte?)."))
-    for sport, counts in (("NBA", nba), ("Tennis", tennis)):
+    for sport, counts in (("NBA", nba), ("Tennis", tennis), ("NHL", nhl)):
         if counts.get("errors", 0) >= ERROR_ALERT_MIN:
             out.append((f"{sport.lower()}_errors", f"{sport}: {counts['errors']} oväntade fel i senaste körningen."))
     return out
@@ -71,7 +76,9 @@ def health_line(db: DatabaseManager, now: Optional[datetime] = None) -> str:
     if not day:
         return "⚙️ Drift: INGEN körning senaste dygnet – kontrollera utlösarna i Apps Script."
     last = parse_utc(day[-1]["t"]).astimezone(_SWE)
-    analyzed = sum(r["nba"].get("analyzed", 0) + r["tennis"].get("analyzed", 0) for r in day)
-    errors = sum(r["nba"].get("errors", 0) + r["tennis"].get("errors", 0) for r in day)
+    analyzed = sum(r["nba"].get("analyzed", 0) + r["tennis"].get("analyzed", 0) + r.get("nhl", {}).get("analyzed", 0)
+                   for r in day)
+    errors = sum(r["nba"].get("errors", 0) + r["tennis"].get("errors", 0) + r.get("nhl", {}).get("errors", 0)
+                 for r in day)
     return (f"⚙️ Drift: {len(day)} körningar senaste dygnet, senast {last:%H:%M} · "
             f"{analyzed} matchanalyser · {errors} fel")

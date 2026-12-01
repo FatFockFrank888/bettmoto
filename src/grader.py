@@ -21,6 +21,9 @@ egna kolumner `line`/`pick` (sparade när förslaget skapades), aldrig tolkade u
     konvention som bokmakarens total games/game handicap.
   - Exakt på linjen (heltalslinje) = push -> VOID, insatsen tillbaka (profit 0).
   - Walkover/Retirement -> VOID med notis för ALLA marknader (samma princip som tidigare).
+NHL (2026-12-01): ESPN:s slutresultat (`score`) INKLUSIVE förlängning och straffläggningens avgörande
+mål (verifierat live: UTA-NSH 6-5 "Final/SO") - samma som Kambis "Including Overtime and Penalty
+Shootout"-marknader.
 Skuggspel (status SHADOW) graderas på exakt samma sätt men BARA lokalt - inget GRADE-webhook-anrop,
 de finns inte i Sheets. Förslag som aldrig togs innan matchstart sätts till EXPIRED.
 """
@@ -31,7 +34,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
-from src.data_fetchers.espn_fetcher import NBA_SCOREBOARD, TENNIS_SCOREBOARD, TENNIS_SINGLES_SLUG
+from src.data_fetchers.espn_fetcher import TEAM_SPORTS, TENNIS_SINGLES_SLUG, scoreboard_url
 from src.database.db_manager import DatabaseManager, parse_utc
 from src.notifications.result_notifier import enqueue_result
 from src.sheets_sync.webhook_sender import PostFn, http_post_json, send_grade_update
@@ -61,7 +64,7 @@ def _tennis_singles_comps(event: dict, tour: str) -> list[dict]:
 
 
 def _scan_completed_competitions(
-    espn_sport: Literal["nba", "atp", "wta"], match_ids: set[str], now: datetime,
+    espn_sport: Literal["nba", "atp", "wta", "nhl"], match_ids: set[str], now: datetime,
     lookback_days: int = GRADE_LOOKBACK_DAYS, fetch: FetchJson = http_get_json,
 ) -> dict[str, dict]:
     """Letar igenom senaste `lookback_days` dagarnas ESPN-scoreboard efter AVSLUTADE matcher vars
@@ -73,13 +76,12 @@ def _scan_completed_competitions(
     found: dict[str, dict] = {}
     for offset in range(lookback_days + 1):
         day = (now - timedelta(days=offset)).strftime("%Y%m%d")
-        url = (NBA_SCOREBOARD.format(ymd=day) if espn_sport == "nba"
-              else TENNIS_SCOREBOARD.format(tour=espn_sport, ymd=day))
-        data = fetch(url)
+        data = fetch(scoreboard_url(espn_sport, day))
         if data is None:
             continue
         for event in data.get("events") or []:
-            comps = (event.get("competitions") or []) if espn_sport == "nba" else _tennis_singles_comps(event, espn_sport)
+            comps = ((event.get("competitions") or []) if espn_sport in TEAM_SPORTS
+                     else _tennis_singles_comps(event, espn_sport))
             for comp in comps:
                 cid = str(comp.get("id"))
                 if cid in match_ids and ((comp.get("status") or {}).get("type") or {}).get("completed"):
@@ -159,7 +161,7 @@ def _competitor_points(comp: dict, sport: str) -> Optional[list[tuple[str, int]]
         if not name:
             return None
         try:
-            if sport == "nba":
+            if sport in TEAM_SPORTS:     # NHL: inkl. straffläggningens avgörande mål
                 points = int(float(c.get("score")))
             else:
                 sets = c.get("linescores") or []
@@ -177,7 +179,7 @@ def _competitor_points(comp: dict, sport: str) -> Optional[list[tuple[str, int]]
         out.append((name, points))
     if len(out) != 2:
         return None
-    if sport != "nba":
+    if sport not in TEAM_SPORTS:
         n_sets = [len(c.get("linescores") or []) for c in comp.get("competitors") or []]
         if n_sets[0] != n_sets[1]:
             return None
@@ -221,7 +223,7 @@ def _grade_line_market(comp: dict, bet: dict) -> Optional[GradeOutcome]:
 
 def grade_bet(comp: dict, bet: dict) -> Optional[GradeOutcome]:
     """Ett spel (databasrad) mot en avslutad ESPN-match. None = inte graderbart just nu."""
-    if bet["sport"] != "nba":
+    if bet["sport"] not in TEAM_SPORTS:
         void = _tennis_void_reason(comp)
         if void is not None:
             return void
@@ -265,8 +267,8 @@ def grade_pending_bets(
                  and now - timedelta(days=GRADE_LOOKBACK_DAYS) <= st <= now]
     ids_by_espn_sport: dict[str, set[str]] = {}
     for bet in pending + snapshots + untaken:
-        if bet["sport"] == "nba":
-            ids_by_espn_sport.setdefault("nba", set()).add(bet["match_id"])
+        if bet["sport"] in TEAM_SPORTS:
+            ids_by_espn_sport.setdefault(bet["sport"], set()).add(bet["match_id"])
         else:
             ids_by_espn_sport.setdefault("atp", set()).add(bet["match_id"])
             ids_by_espn_sport.setdefault("wta", set()).add(bet["match_id"])

@@ -66,17 +66,25 @@ OFFERINGS: tuple[str, ...] = ("paf", "svenskaspel", "atg")
 ALLOWED_MARKETS: tuple[str, ...] = ("h2h", "spreads", "totals")
 MAX_START_DIFF: timedelta = timedelta(hours=6)
 
-SportKey = Literal["nba", "atp", "wta"]
+SportKey = Literal["nba", "atp", "wta", "nhl"]
 Market = Literal["h2h", "spreads", "totals"]
 Side = Literal["a", "b", "over", "under"]
 
-_SPORT_PATH: dict[str, str] = {"nba": "basketball", "atp": "tennis", "wta": "tennis"}
-_LEAGUE_WORDS: dict[str, tuple[str, ...]] = {"nba": ("NBA",), "atp": ("ATP",), "wta": ("WTA",)}
+_SPORT_PATH: dict[str, str] = {"nba": "basketball", "atp": "tennis", "wta": "tennis", "nhl": "ice_hockey"}
+# listView-sökväg när sportens "all/all/all" inte räcker (NHL verifierat live 2026-12-01: 14 matcher).
+_LIST_PATH: dict[str, str] = {"nhl": "ice_hockey/nhl/all/all"}
+_LEAGUE_WORDS: dict[str, tuple[str, ...]] = {"nba": ("NBA",), "atp": ("ATP",), "wta": ("WTA",), "nhl": ("NHL",)}
 CRITERIA: dict[str, dict[str, str]] = {
     "nba": {"h2h": "Moneyline - Including Overtime", "spreads": "Point Spread - Including Overtime",
             "totals": "Total Points - Including Overtime"},
     "atp": {"h2h": "Match Odds", "spreads": "Game Handicap", "totals": "Total Games"},
     "wta": {"h2h": "Match Odds", "spreads": "Game Handicap", "totals": "Total Games"},
+    # NHL (verifierat live 2026-12-01, paf): marknaderna INKL. förlängning och straffläggning - samma
+    # slutresultat som NHL/ESPN redovisar (straffvinnaren +1 mål). "Regular Time"-varianterna, lag-
+    # totaler och periodmarknader är sidomarknader och läses inte.
+    "nhl": {"h2h": "Moneyline - Including Overtime and Penalty Shootout",
+            "spreads": "Puck Line - Including Overtime and Penalty Shootout",
+            "totals": "Total Goals - Including Overtime and Penalty Shootout"},
 }
 
 
@@ -114,11 +122,11 @@ def fetch_matches(
     """{offering: [KambiMatch, ...]} - EN lista per bolag. Kambis event-id:n delas INTE mellan
     bolag ens för samma verkliga match - namnmatchning (find_lines) kopplar ihop dem. Ett bolag
     som inte svarar ger en tom lista för just det bolaget, stoppar inte de andra."""
-    sport_path = _SPORT_PATH[sport]
+    list_path = _LIST_PATH.get(sport, f"{_SPORT_PATH[sport]}/all/all/all")
     words = _LEAGUE_WORDS[sport]
     out: dict[str, list[KambiMatch]] = {}
     for offering in offerings:
-        data = _get(offering, f"listView/{sport_path}/all/all/all/matches.json", {"useCombined": "true"}, fetch)
+        data = _get(offering, f"listView/{list_path}/matches.json", {"useCombined": "true"}, fetch)
         matches: list[KambiMatch] = []
         if isinstance(data, dict):
             for item in data.get("events") or []:
@@ -142,7 +150,9 @@ def fetch_matches(
 
 # ------------------------------------------------------------------ namn -> sida
 def side_of(sport: SportKey, name: str, name_a: str, name_b: str) -> Optional[Literal["a", "b"]]:
-    """Vilken av anroparens två deltagare (a/b) är Kambis `name`? None om ingen säker träff."""
+    """Vilken av anroparens två deltagare (a/b) är Kambis `name`? None om ingen säker träff.
+    NBA via lagresolvern; tennis OCH NHL via namnmatchning mot just de två (exakt normaliserat namn,
+    annars rapidfuzz >= 88 %) - NHL-lagens fullständiga namn är desamma hos Kambi och ESPN."""
     if sport == "nba":
         abbr = resolve_nba_team(name)
         if abbr is None:
@@ -261,7 +271,8 @@ def find_lines(
     """ALLA linjer för h2h/spreads/totals för matchen name_a vs name_b (a/b = anroparens ordning,
     för NBA hemma/borta, för tennis spelare A/B). None om INGET av bolagen har matchen."""
     criteria = CRITERIA[sport]
-    label_to_market = {criteria[m]: m for m in markets if m in criteria}
+    # Skiftlägesokänsligt: Kambi skriver t.ex. "penalty shootout" med litet p i NHL:s moneyline.
+    label_to_market = {criteria[m].lower(): m for m in markets if m in criteria}
     # (market, side, line_key) -> {bolag: (pris, deviggad p, main)}
     groups: dict[tuple[str, str, Optional[int]], dict[str, tuple[float, float, bool]]] = {}
     found_any = False
@@ -277,7 +288,7 @@ def find_lines(
             if not isinstance(bo, dict):
                 continue
             crit = bo.get("criterion") or {}
-            market = label_to_market.get(crit.get("englishLabel") or crit.get("label") or "")
+            market = label_to_market.get((crit.get("englishLabel") or crit.get("label") or "").lower())
             if market is None:
                 continue
             parsed = _parse_offer(bo, market, sport, name_a, name_b)   # type: ignore[arg-type]

@@ -9,3 +9,11 @@ import pytest
 def _offline_news_bridge(monkeypatch):
     import main as app
     monkeypatch.setattr(app, "fetch_google_news_x_bridge", lambda *a, **k: [])
+
+
+@pytest.fixture(autouse=True)
+def _offline_nhl_api(monkeypatch):
+    """NHL:s API nås aldrig från testerna (update-db/live hämtar annars riktig historik). Tester som
+    prövar NHL-hämtningen skickar en egen fetch-funktion."""
+    from src.data_fetchers import nhl_api
+    monkeypatch.setattr(nhl_api, "http_get_json", lambda *a, **k: None)

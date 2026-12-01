@@ -239,8 +239,10 @@ def build_site(
     (out_dir / "nba").mkdir(parents=True, exist_ok=True)
     (out_dir / "tennis").mkdir(parents=True, exist_ok=True)
     (out_dir / "props").mkdir(parents=True, exist_ok=True)
+    (out_dir / "nhl").mkdir(parents=True, exist_ok=True)
 
     nba_live = _fetch_live_safely("nba", now, fetch)
+    nhl_live = _fetch_live_safely("nhl", now, fetch)
     tennis_live = _fetch_live_safely("atp", now, fetch) + _fetch_live_safely("wta", now, fetch)
 
     (out_dir / "nba" / "data.json").write_text(
@@ -249,6 +251,8 @@ def build_site(
         json.dumps(_sport_payload(db, "tennis", tennis_live, now)), encoding="utf-8")
     (out_dir / "props" / "data.json").write_text(
         json.dumps(_sport_payload(db, "props", nba_live, now)), encoding="utf-8")
+    (out_dir / "nhl" / "data.json").write_text(
+        json.dumps(_sport_payload(db, "nhl", nhl_live, now)), encoding="utf-8")
 
     web_src = web_src or (Path(__file__).resolve().parent.parent / "web")
     index_src = web_src / "index.html"
