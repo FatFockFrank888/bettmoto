@@ -50,19 +50,20 @@ def _take_callback_data(sport: str, match_id: str, market: str, selection: str,
 MARKET_LABELS: dict[str, str] = {"h2h": "Matchvinnare", "spreads": "Handikapp", "totals": "Totalt",
                                  "prop_pts": "Spelarpoäng", "prop_reb": "Spelarreturer", "prop_ast": "Spelarassist",
                                  "prop_fg3m": "Trepoängare", "prop_pr": "Poäng + returer", "prop_pa": "Poäng + assist",
-                                 "prop_ra": "Returer + assist", "prop_pra": "Poäng + returer + assist"}
+                                 "prop_ra": "Returer + assist", "prop_pra": "Poäng + returer + assist",
+                                 "prop_sog": "Skott på mål", "prop_ppp": "Powerplay-poäng"}
 BOOKMAKER_LABELS: dict[str, str] = {"paf": "Paf", "svenskaspel": "Svenska Spel", "atg": "ATG"}
 
 
 def format_suggestion_text(decision: DecisionResult) -> str:
     """Förslagets text: marknad, linje (ingår i selection), bolag, odds, "spelbar till", modell- vs
     marknadssannolikhet, edge och insats - allt användaren behöver för att lägga spelet själv."""
+    from src.utils.labels import short_selection
     market = MARKET_LABELS.get(decision.market, decision.market)
-    unit = " games" if decision.sport == "tennis" and decision.market != "h2h" else ""
     bookmaker = BOOKMAKER_LABELS.get(decision.bookmaker or "", decision.bookmaker or "okänt bolag")
     lines = [
         f"🎯 {decision.match_name}",
-        f"{market}: {decision.selection}{unit}",
+        f"{market}: {short_selection(decision.market, decision.selection, decision.pick, decision.line, decision.sport)}",
         f"Odds {decision.odds:.2f} hos {bookmaker}"
         + (f"  ·  spelbar till {decision.min_odds:.2f}" if decision.min_odds else ""),
         f"Modell {decision.model_prob * 100:.1f} % vs marknad {decision.no_vig_prob * 100:.1f} %",
@@ -170,9 +171,10 @@ def answer_callback_query(token: str, callback_query_id: str, text: str, post: P
 
 
 def format_withdrawal_text(row: dict, reason: str) -> str:
+    from src.utils.labels import short_selection
     market = MARKET_LABELS.get(row["market"], row["market"])
-    unit = " games" if row.get("sport") == "tennis" and row["market"] != "h2h" else ""
-    return (f"⚠️ Förslaget dras tillbaka\n🎯 {row['match_name']}\n{market}: {row['selection']}{unit} @ {row['odds']:.2f}\n"
+    sel = short_selection(row["market"], row["selection"], row.get("pick"), row.get("line"), row.get("sport") or "")
+    return (f"⚠️ Förslaget dras tillbaka\n🎯 {row['match_name']}\n{market}: {sel} @ {row['odds']:.2f}\n"
             f"Skäl: {reason}\nTa inte spelet. \"Ta spelet\" på det här förslaget avvisas nu.")
 
 

@@ -147,6 +147,12 @@ ul.facts li.risk { background: var(--gold-soft); color: #f1d68c; }
 .labels { display: flex; gap: 5px; padding: 4px 2px 0; }
 .labels span { flex: 1; min-width: 0; font-size: 9.5px; color: var(--text-faint); text-align: center; overflow: hidden; white-space: nowrap; text-overflow: clip; }
 .note { font-size: 11.5px; color: var(--text-faint); margin-top: 12px; line-height: 1.45; }
+details.explain { margin-top: 12px; border: 1px solid var(--line, #243041); border-radius: 10px; padding: 8px 12px; }
+details.explain summary { cursor: pointer; font-size: 12.5px; color: var(--text-dim, #9fb0c3); font-weight: 600; }
+details.explain dl { margin: 10px 0 2px; display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; font-size: 12px; }
+details.explain dt { font-weight: 600; color: var(--text, #e6edf5); }
+details.explain dd { margin: 0; color: var(--text-dim, #9fb0c3); line-height: 1.4; }
+@media (max-width: 560px) { details.explain dl { grid-template-columns: 1fr; } details.explain dd { margin-bottom: 6px; } }
 /* bokföring */
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 22px; }
 .kpi label { font-size: 11px; color: var(--text-faint); text-transform: uppercase; letter-spacing: .7px; }
@@ -281,6 +287,53 @@ const isHockey = () => sport === "nhl" || sport === "nhlprops";
 const isProp = b => String(b.market || "").startsWith("prop_");
 const gameOf = b => String(b.match_id || "").split(":")[0];
 const BOOK = {paf: "Paf", svenskaspel: "Svenska Spel", atg: "ATG"};
+// Kort spel-etikett (användarens önskemål 2026-12-01): match och marknad står redan bredvid, så
+// powerplay-poäng = "Ja"/"Nej", spelarprops och totaler = "Ö 2.5"/"U 2.5". Lagspel behåller lagnamnet.
+// Samma regler som src/utils/labels.py (Telegram). Databasens selection ändras inte.
+const fmtLine = v => Number.isInteger(v) ? String(v) : String(Math.round(v * 10) / 10);
+function shortSel(b) {
+  const ou = b.pick === "Over" ? "Ö" : b.pick === "Under" ? "U" : null;
+  if (b.market === "prop_ppp" && ou) return ou === "Ö" ? "Ja" : "Nej";
+  if (ou && b.line != null && (b.market === "totals" || isProp(b))) return `${ou} ${fmtLine(b.line)}${sport === "tennis" ? " games" : ""}`;
+  return b.selection + (sport === "tennis" && b.market !== "h2h" ? " games" : "");
+}
+// Nyckelfaktorer som är nivåer, inte skillnader, ska inte få ett plustecken ("Förväntad pace: +97.3").
+const LEVEL_FACTOR = /^(Förväntad pace|Förväntade |Förväntat |Spridning|Förväntad PP-istid|Förväntad istid|Serve-styrka)/;
+const cleanFactor = f => LEVEL_FACTOR.test(f) ? f.replace(/: \+/, ": ") : f;
+// "Vad betyder siffrorna?" - bara de begrepp som finns på kortet visas (plus grunderna).
+const GLOSSARY = [
+  [/^Förväntad marginal/, "Förväntad marginal", "Modellens förväntade poängskillnad för laget (plus = vinner med så mycket i snitt). Jämförs med handikapplinjen: −5.5 kräver att laget vinner med 6 eller mer."],
+  [/^Skadejustering/, "Skadejustering", "Hur mycket frånvarande spelare flyttar marginalen. Uppmätt ur lagets egna matcher med och utan spelaren, krympt mot noll när underlaget är litet."],
+  [/^Förväntad pace/, "Förväntad pace", "Antal anfall (bollinnehav) per lag under 48 minuter som modellen väntar sig. Ligasnittet ligger runt 98–100. Högre pace = fler chanser = fler poäng."],
+  [/^Förväntade poäng/, "Förväntade poäng", "Modellens förväntade total för båda lagen (inkl. övertid). Jämförs med totallinjen."],
+  [/^Elo-skillnad/, "Elo-skillnad", "Styrkeskillnad mellan spelarna på matchens underlag. 100 Elo-poäng motsvarar ungefär 64 % vinstchans för den starkare."],
+  [/^Serve-edge/, "Serve-edge", "Skillnad i andel vunna servepoäng mellan spelarna (procentenheter). Avgör mycket i tennis."],
+  [/^Förväntad games-marginal/, "Förväntad games-marginal", "Förväntad skillnad i vunna games – jämförs med game-handikappet."],
+  [/^Förväntade games/, "Förväntade games", "Förväntat antal games i matchen – jämförs med totallinjen."],
+  [/^Serve-styrka/, "Serve-styrka", "Båda spelarnas serve sammantaget. Starka servare = färre breaker = fler games och tiebreaks."],
+  [/^Förväntad målskillnad/, "Förväntad målskillnad", "Modellens förväntade målskillnad för laget inkl. förlängning/straffar. Puckline ±1.5: −1.5 kräver vinst med minst två mål."],
+  [/^Förväntade mål/, "Förväntade mål", "Förväntat antal mål i matchen inkl. förlängning och straffläggningens avgörande mål – jämförs med totallinjen."],
+  [/^Målvakt /, "Målvakt", "Hur många mål målvakten förväntas släppa in jämfört med en ligasnittsmålvakt (minus = bättre målvakt, färre mål för motståndaren)."],
+  [/^Förväntat /, "Förväntat värde", "Modellens förväntade siffra för spelaren (t.ex. skott eller poäng) – jämförs med linjen. Snittet säger inte allt: sannolikheten räknas på hela fördelningen."],
+  [/^Spridning/, "Spridning", "Standardavvikelse: hur mycket spelarens utfall brukar variera kring det förväntade."],
+  [/^Förväntad (PP-)?istid/, "Istid / PP-istid", "Förväntade minuter på isen totalt resp. i powerplay. Fler minuter = fler chanser."],
+  [/^Minuter, justering/, "Minutjustering", "Hur mycket spelarens minuter justerats för en lagkamrats frånvaro."],
+];
+function explainHtml(b) {
+  const terms = (b.key_factors || []).concat(Object.keys((b.analysis || {}).expected || {}));
+  const extra = GLOSSARY.filter(([re]) => terms.some(t => re.test(t))).map(([, t, d]) => [t, d]);
+  const base = [
+    ["Modell", "Vår beräknade sannolikhet att spelet går in (en eventuell push räknad bort)."],
+    ["Marknad (devig)", "Bolagens pris omräknat till sannolikhet med bolagets marginal bortrensad (snitt över de bolag som har linjen). Det är marknadens bästa bedömning."],
+    ["Oddset (råpris)", "1 / odds – sannolikheten som oddset betalar för. Högre än marknadens eftersom marginalen ingår."],
+    ["Edge", "Förväntad vinst per satsad krona: modellens sannolikhet × odds − 1. Vi spelar bara mellan 3,2 % och 11 % – högre ses som en varningssignal (fel data eller missad nyhet)."],
+    ["Spelbar till", "Lägsta odds där spelet fortfarande har minst 3,2 % edge. Har oddset sjunkit under det: låt bli."],
+    ["Insats", "0,20 Kelly av bankrullen, avrundat till 50 kr, aldrig över 2,5 % (props 1 %)."],
+  ];
+  if (b.p_push > 0) base.push(["Push-risk", "Sannolikheten att utfallet hamnar exakt på linjen – då får du tillbaka insatsen."]);
+  return `<details class="explain"><summary>Vad betyder siffrorna?</summary><dl>
+    ${base.concat(extra).map(([t, d]) => `<dt>${esc(t)}</dt><dd>${esc(d)}</dd>`).join("")}</dl></details>`;
+}
 const STATUS = {SUGGESTED: "FÖRSLAG", PENDING: "ÖPPET", WON: "VUNNET", LOST: "FÖRLORAT", VOID: "VOID", SHADOW: "SKUGGA"};
 // Direktlänkar (t.ex. från Telegram): ?sport=tennis#analys öppnar rätt sport och flik direkt.
 const VIEWS = ["spel", "analys", "bokforing", "skugga", "modell"];
@@ -368,7 +421,7 @@ function liveCard(s) {
     <div class="live-h">${tag}<span class="clock">${clock}</span></div>
     ${row(s.home_logo, s.home, s.state === "pre" ? null : s.home_score, s.home_lines, s.away_lines)}
     ${row(s.away_logo, s.away, s.state === "pre" ? null : s.away_score, s.away_lines, s.home_lines)}
-    ${mine.map(b => `<div class="mybet"><span>${b.status === "SUGGESTED" ? "Förslag" : "Ditt spel"}: <b>${esc(b.selection)}</b> @ ${b.odds.toFixed(2)}</span>${liveProgress(b, s)}</div>`).join("")}
+    ${mine.map(b => `<div class="mybet"><span>${b.status === "SUGGESTED" ? "Förslag" : "Ditt spel"}: <b>${esc(shortSel(b))}</b> @ ${b.odds.toFixed(2)}</span>${liveProgress(b, s)}</div>`).join("")}
   </div>`;
 }
 function renderLive() {
@@ -465,7 +518,7 @@ function betRows(id, s, box) {
   const real = oursFor(id), sh = shadowsFor(id);
   if (!real.length && !sh.length) return "";
   const line = b => `<div class="mybet"><span><span class="badge b-${b.status}">${STATUS[b.status] || b.status}</span>
-      ${MARKET[b.market] || b.market}: <b>${esc(b.selection)}</b> @ ${b.odds.toFixed(2)} · edge ${b.edge_pct.toFixed(1)} %
+      ${MARKET[b.market] || b.market}${isProp(b) ? " " + esc((b.analysis || {}).player_name || "") : ""}: <b>${esc(shortSel(b))}</b> @ ${b.odds.toFixed(2)} · edge ${b.edge_pct.toFixed(1)} %
       ${b.is_shadow ? `<span class="sub">(${esc(REASON[b.shadow_reason || "unknown"])})</span>` : ""}</span>${isProp(b) ? propProgress(b, box) : s ? liveProgress(b, s) : ""}</div>`;
   return `<div class="card"><h2 class="sec">Våra spel i matchen</h2>${real.map(line).join("")}${sh.map(line).join("")}</div>`;
 }
@@ -673,7 +726,7 @@ function betCard(b, withButton) {
         <div class="bet-match">${ps.map(avatar).join("")}<span>${esc(b.match)}</span></div>
         <div class="sub">${esc(when(b.start_time))}${b.analysis && b.analysis.context ? " · " + esc(b.analysis.context.tournament) : ""}</div>
         <div class="mk" style="margin-top:10px">${MARKET[b.market] || b.market}</div>
-        <div class="bet-sel">${esc(b.selection)}${sport === "tennis" && b.market !== "h2h" ? " games" : ""}</div>
+        <div class="bet-sel">${esc(shortSel(b))}</div>
       </div>
       <span class="badge b-${b.status}">${STATUS[b.status] || b.status}</span>
     </div>
@@ -754,7 +807,7 @@ function analysisCard(b) {
     <div class="an-body">
       <div>
         <div class="mk">${MARKET[b.market] || b.market}</div>
-        <div class="bet-sel">${esc(b.selection)}${sport === "tennis" && b.market !== "h2h" ? " games" : ""}</div>
+        <div class="bet-sel">${esc(shortSel(b))}</div>
         <div class="meta">
           <div><label>Bästa odds</label><span class="num">${b.odds.toFixed(2)}</span></div>
           <div><label>Bolag</label><span>${esc(BOOK[b.bookmaker] || b.bookmaker || "–")}</span></div>
@@ -769,10 +822,11 @@ function analysisCard(b) {
         <ul class="facts">
           <li>Edge <b class="pos">${b.edge_pct.toFixed(1)} %</b>${b.p_push > 0 ? ` · push-risk ${(b.p_push * 100).toFixed(1)} %` : ""}</li>
           ${exp}
-          ${factors.map(f => `<li>${esc(f)}</li>`).join("")}
+          ${factors.map(f => `<li>${esc(cleanFactor(f))}</li>`).join("")}
           ${(b.risk_flags || []).map(f => `<li class="risk">⚠ ${esc(f)}</li>`).join("")}
           ${prices ? `<li>Priser: ${prices}</li>` : ""}
         </ul>
+        ${explainHtml(b)}
         <button class="mvbtn" data-ev="${esc(isProp(b) ? gameOf(b) : b.match_id)}">📊 Matchvy</button>
       </div>
       <div>
@@ -827,9 +881,10 @@ function ledgerHtml(L, rows, shadow, model = false) {
   const settled = rows.filter(r => ["WON", "LOST", "VOID"].includes(r.status)).slice().sort((a, b) => (b.start_time || "").localeCompare(a.start_time || ""));
   const pending = rows.filter(r => r.status === (shadow ? "SHADOW" : "PENDING"));
   const list = r => `<tr><td>${esc(when(r.start_time).split(" ").slice(0, 3).join(" "))}</td><td>${esc(r.match)}</td><td>${MARKET[r.market]}</td>
-    <td>${esc(r.selection)}</td><td class="r">${r.odds.toFixed(2)}</td><td class="r">${r.edge_pct.toFixed(1)} %</td><td class="r">${Math.round(r.stake_sek)} kr</td>
+    <td>${esc(shortSel(r))}</td><td class="r">${r.odds.toFixed(2)}</td><td class="r">${r.edge_pct.toFixed(1)} %</td>
+    <td class="r ${sign(r.clv_pct)}">${r.clv_pct == null ? "–" : (r.clv_pct > 0 ? "+" : "") + r.clv_pct.toFixed(1) + " %"}</td><td class="r">${Math.round(r.stake_sek)} kr</td>
     <td><span class="badge b-${r.status}">${STATUS[r.status] || r.status}</span></td>${shadow ? `<td>${esc(REASON[r.shadow_reason || "unknown"])}</td>` : ""}${model ? `<td>${esc(CAT[r.category] || "")}</td>` : ""}<td class="r ${sign(r.profit_sek)}">${r.profit_sek == null ? "–" : kr(r.profit_sek)}</td></tr>`;
-  const ncols = shadow || model ? 10 : 9;
+  const ncols = shadow || model ? 11 : 10;
   const byReason = !shadow ? "" : `<div class="card mt"><h2 class="sec">Per skäl</h2><div class="tablewrap"><table>
       <tr><th>Skäl</th><th class="r">Öppna</th><th class="r">Avgjorda</th><th class="r">V–F–Void</th><th class="r">Träff</th><th class="r">Väntad</th><th class="r">Resultat</th><th class="r">ROI</th></tr>
       ${Object.keys(REASON).map(k => { const s = (data.shadow_by_reason || {})[k] || {n: 0}; const open = rows.filter(r => r.status === "SHADOW" && (r.shadow_reason || "unknown") === k).length;
@@ -845,8 +900,20 @@ function ledgerHtml(L, rows, shadow, model = false) {
       ${kpi("ROI", pct(t.roi_pct), `på ${Math.round(t.staked_sek).toLocaleString("sv-SE")} kr satsat`, sign(t.roi_pct))}
       ${kpi("Träff", pct(t.hit_rate_pct), `modellen väntade ${pct(t.expected_hit_pct)}`)}
       ${kpi("Snittodds", t.avg_odds ? t.avg_odds.toFixed(2) : "–", `snitt-edge ${pct(t.avg_edge_pct)}`)}
+      ${kpi("CLV", t.clv_n ? `${t.clv_avg_pct > 0 ? "+" : ""}${t.clv_avg_pct.toFixed(1)} %` : "–",
+            t.clv_n ? `${Math.round(t.clv_beat_pct)} % slog stängningen (${t.clv_n} spel)` : "visas när spel har stängt", sign(t.clv_avg_pct))}
       ${kpi(shadow ? "Oavgjorda skuggor" : model ? "Ej avgjorda" : "Öppna spel", pending.length, shadow ? "graderas automatiskt" : "väntar på resultat")}
     </div>
+    <details class="explain"><summary>Vad betyder siffrorna?</summary><dl>
+      <dt>Resultat / ROI</dt><dd>Vinst eller förlust i kronor, och samma sak i procent av satsat belopp. Void räknas inte som satsat.</dd>
+      <dt>Träff mot väntad</dt><dd>Andel vunna spel jämfört med vad modellen räknade med i snitt. Ligger träffen nära "väntad" över många spel är modellen ärlig.</dd>
+      <dt>CLV</dt><dd>Closing Line Value: fick vi bättre pris än marknadens slutliga bedömning? Jämför oddset vi fick med den rensade sannolikheten
+        vid stängning (sista värdet före matchstart, samma linje): odds × stängningens sannolikhet − 1. Plus = vi slog stängningen. Vi jagar det inte
+        (stealth-regeln), men på sikt är positiv CLV det säkraste tecknet på att edgen är verklig – resultatet svänger mycket mer än CLV.
+        Saknas när linjen flyttats eller spelet var på en alternativ linje.</dd>
+      <dt>Kalibrering</dt><dd>Spelen grupperade efter modellens sannolikhet: blå stapel = vad modellen trodde, grön = hur ofta det faktiskt gick in.
+        Ju närmare varandra, desto bättre stämmer modellens procent.</dd>
+    </dl></details>
     <div class="grid2">
       <div class="card curve"><h2 class="sec">Resultatkurva</h2>${curveSvg(L.curve)}</div>
       <div class="card"><h2 class="sec">Kalibrering</h2>
@@ -858,7 +925,7 @@ function ledgerHtml(L, rows, shadow, model = false) {
       ${byMarket}</table></div></div>
     ${byReason}
     <div class="card mt"><h2 class="sec">${shadow ? "Skuggspel" : model ? "Alla rekommenderade spel" : "Mina spel"} <span class="n">${settled.length + pending.length}</span></h2><div class="tablewrap"><table>
-      <tr><th>Datum</th><th>Match</th><th>Marknad</th><th>Spel</th><th class="r">Odds</th><th class="r">Edge</th><th class="r">Insats</th><th>${model ? "Utfall" : "Status"}</th>${shadow ? "<th>Skäl</th>" : ""}${model ? "<th>Tagen?</th>" : ""}<th class="r">Resultat</th></tr>
+      <tr><th>Datum</th><th>Match</th><th>Marknad</th><th>Spel</th><th class="r">Odds</th><th class="r">Edge</th><th class="r">CLV</th><th class="r">Insats</th><th>${model ? "Utfall" : "Status"}</th>${shadow ? "<th>Skäl</th>" : ""}${model ? "<th>Tagen?</th>" : ""}<th class="r">Resultat</th></tr>
       ${pending.map(list).join("")}${settled.map(list).join("") || ""}
       ${!settled.length && !pending.length ? `<tr><td colspan="${ncols}" class="sub" style="text-align:center;padding:24px">Inget här ännu.</td></tr>` : ""}
     </table></div></div>
@@ -898,8 +965,20 @@ function mvmHtml(M) {
         <th class="r">Fördel modell</th><th class="r">Osäkerhet (95 %)</th><th>Slutsats</th></tr>
       ${row("Alla", M.total)}${Object.keys(M.by_market || {}).map(m => row(MARKET[m] || m, M.by_market[m])).join("")}
     </table></div>
-    <div class="note">Lägre log-loss = bättre förutsägelse. Båda bedöms på exakt samma utfall. Först när fördelen är större än osäkerheten
-    är skillnaden statistiskt säker – det är det enda ärliga beviset för att modellen slår marknaden.</div></div>`;
+    <details class="explain" open><summary>Så läser du tabellen</summary><dl>
+      <dt>Vad jämförs?</dt><dd>För varje match vi analyserar sparas huvudlinjerna (vinnare, handikapp, total – eller spelarens linje för props)
+        med två sannolikheter: modellens och marknadens (bolagens pris utan marginal). När matchen är avgjord bedöms båda mot samma facit.
+        Det ger hundratals jämförelser i veckan – långt fler än de spel vi faktiskt lägger.</dd>
+      <dt>Log-loss</dt><dd>Straff för fel sannolikhet: säger man 80 % och det inte går in blir straffet stort, säger man 55 % blir det litet.
+        <b>Lägre är bättre.</b> Ett mynt (50 %) ger 0,693; bra modeller i jämna sporter ligger runt 0,60–0,68.</dd>
+      <dt>Fördel modell</dt><dd>Marknadens log-loss minus modellens. <b>Plus = modellen förutsäger bättre än marknaden</b>, minus = sämre.
+        Även +0,002–0,005 är mycket: marknaden är svår att slå, och skillnaden räcker för att spelen med edge ska vara lönsamma.</dd>
+      <dt>Osäkerhet (95 %)</dt><dd>Hur mycket fördelen kan bero på slump. Bara när fördelen är större än osäkerheten är skillnaden säker
+        ("Modellen bättre"). Annars "Ej säkert än" – oftast behövs några hundra linjer per marknad.</dd>
+      <dt>Vad siktar vi på?</dt><dd>En marknad (t.ex. NHL-moneyline eller skott på mål) släpps till riktiga spel först när fördelen är
+        <b>positiv och större än osäkerheten på minst 300 linjer</b>. Fram till dess blir allt skuggspel. Ser vi "Marknaden bättre"
+        stängs marknaden – det är hela poängen med testet.</dd>
+    </dl></details></div>`;
 }
 
 function render() {

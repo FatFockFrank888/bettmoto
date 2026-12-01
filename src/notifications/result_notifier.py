@@ -61,11 +61,12 @@ def score_line(comp: dict, sport: str) -> Optional[str]:
 
 def format_result_text(bet: dict, status: str, profit_sek: float, note: Optional[str],
                        score: Optional[str], totals: Optional[dict]) -> str:
+    from src.utils.labels import short_selection
     market = MARKET_LABELS.get(bet["market"], bet["market"])
-    unit = " games" if bet["sport"] == "tennis" and bet["market"] != "h2h" else ""
+    sel = short_selection(bet["market"], bet["selection"], bet.get("pick"), bet.get("line"), bet["sport"])
     book = BOOKMAKER_LABELS.get(bet.get("bookmaker") or "", bet.get("bookmaker") or "")
     money = f"{profit_sek:+.0f} kr".replace("+0 kr", "±0 kr")
-    lines = [f"{_ICON[status]} – {bet['selection']}{unit} @ {bet['odds']:.2f} · {money}",
+    lines = [f"{_ICON[status]} – {sel} @ {bet['odds']:.2f} · {money}",
              f"{bet['match_name']} · {market}{' · ' + book if book else ''}"]
     if score:
         lines.append(f"Resultat: {score}")

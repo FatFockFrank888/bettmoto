@@ -40,6 +40,45 @@ def _loads(raw: Optional[str], default: Any) -> Any:
         return default
 
 
+# ---------------------------------------------------------------- CLV (egen måttstock, 2026-12-01)
+# Vi JAGAR inte CLV (stealth-regeln), men det är en ärlig måttstock: fick vi bättre pris än marknadens
+# slutliga bedömning? Stängning = huvudlinjens SISTA deviggade sannolikhet före matchstart
+# (line_snapshots - uppdateras varje körning, fryses vid start). Bara när spelet är på EXAKT samma
+# linje som stängningens huvudlinje (motsatt sida = 1 - p); flyttad linje eller alt-linje = ingen CLV.
+#   CLV % = (vårt odds x stängningens sannolikhet för vår sida - 1) x 100   (positivt = slog stängningen)
+def _clv_index(snapshots: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+    return {(str(r["match_id"]), r["market"]): r for r in snapshots}
+
+
+def closing_prob(row: dict[str, Any], idx: dict[tuple[str, str], dict[str, Any]]) -> Optional[float]:
+    snap = idx.get((str(row["match_id"]), row["market"]))
+    pick, p = row.get("pick"), (snap or {}).get("no_vig_prob")
+    if snap is None or not pick or p is None:
+        return None
+    same = pick == snap.get("pick")
+    if row["market"] == "h2h":
+        return p if same else 1.0 - p
+    line, sline = row.get("line"), snap.get("line")
+    if line is None or sline is None:
+        return None
+    if row["market"] == "spreads":
+        if same and abs(line - sline) < 1e-9:
+            return p
+        return 1.0 - p if not same and abs(line + sline) < 1e-9 else None
+    if abs(line - sline) > 1e-9:
+        return None
+    return p if same else 1.0 - p
+
+
+def clv_pct(row: dict[str, Any], idx: dict[tuple[str, str], dict[str, Any]], now: datetime) -> Optional[float]:
+    from src.database.db_manager import parse_utc
+    start = parse_utc(row.get("start_time"))
+    if start is None or start > now:
+        return None                     # marknaden har inte stängt än
+    p = closing_prob(row, idx)
+    return None if p is None else round((float(row["odds"]) * p - 1.0) * 100.0, 2)
+
+
 def _bet_to_json(row: dict[str, Any]) -> dict[str, Any]:
     analysis = _loads(row.get("analysis_json"), {})
     for p in analysis.get("participants") or []:
@@ -57,6 +96,7 @@ def _bet_to_json(row: dict[str, Any]) -> dict[str, Any]:
         "risk_flags": _loads(row.get("risk_flags_json"), []),
         "analysis": analysis,
         "shadow_reason": row.get("shadow_reason"),
+        "clv_pct": row.get("clv_pct"),
     }
 
 
@@ -78,7 +118,10 @@ def ledger(rows: list[dict[str, Any]]) -> dict[str, Any]:
         staked = sum(r["stake_sek"] for r in decided)
         profit = sum(r.get("profit_sek") or 0.0 for r in subset)
         won = sum(1 for r in decided if r["status"] == "WON")
+        clv = [r["clv_pct"] for r in subset if r.get("clv_pct") is not None]
         return {
+            "clv_n": len(clv), "clv_avg_pct": (sum(clv) / len(clv)) if clv else None,
+            "clv_beat_pct": (sum(1 for c in clv if c > 0) / len(clv) * 100.0) if clv else None,
             "n": len(subset), "won": won, "lost": len(decided) - won,
             "void": sum(1 for r in subset if r["status"] == "VOID"),
             "staked_sek": staked, "profit_sek": profit,
@@ -173,7 +216,9 @@ def model_vs_market(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _sport_payload(db: DatabaseManager, sport: str, live_scores: list[ef.LiveScore], now: datetime) -> dict[str, Any]:
-    rows = db.get_recent_analyzed_matches(sport=sport, limit=1000)
+    snapshots = db.get_line_snapshots(sport=sport)
+    clv_idx = _clv_index(snapshots)
+    rows = [{**r, "clv_pct": clv_pct(r, clv_idx, now)} for r in db.get_recent_analyzed_matches(sport=sport, limit=1000)]
     real = [r for r in rows if not r.get("is_shadow") and r["status"] not in ("EXPIRED", "WITHDRAWN")]
     shadow = [r for r in rows if r.get("is_shadow")]
     real.sort(key=lambda r: (_STATUS_ORDER.get(r["status"], 9), r.get("start_time") or "", r["created_at"]))
@@ -206,7 +251,7 @@ def _sport_payload(db: DatabaseManager, sport: str, live_scores: list[ef.LiveSco
         "shadow": shadow_json,
         "ledger": ledger(real),
         "shadow_ledger": ledger(shadow),
-        "model_vs_market": model_vs_market(db.get_line_snapshots(sport=sport)),
+        "model_vs_market": model_vs_market(snapshots),
         # Modellens bokföring: alla rekommendationer, tagna eller inte (src/suggestion_ledger.py)
         "recommended_ledger": ledger(as_settled_rows(rows)),
         "recommended": [{**_bet_to_json(r), "category": r["category"]} for r in sorted(

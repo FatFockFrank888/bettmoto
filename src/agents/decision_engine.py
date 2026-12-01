@@ -36,7 +36,10 @@ class KeyFactor:
     unit: str = ""
 
     def as_text(self) -> str:
-        return f"{self.label}: {self.value:+.1f}{self.unit}"
+        # Nivåer (pace, förväntade poäng/mål, spridning, istid) visas utan plustecken - bara skillnader får +/-.
+        level = self.label.startswith(("Förväntad pace", "Förväntade ", "Förväntat ", "Spridning", "Förväntad PP-istid",
+                                        "Förväntad istid", "Serve-styrka"))
+        return f"{self.label}: {self.value:.1f}{self.unit}" if level else f"{self.label}: {self.value:+.1f}{self.unit}"
 
 
 class DecisionResult(BaseModel):
