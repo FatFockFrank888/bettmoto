@@ -11,10 +11,12 @@ from typing import Optional
 
 
 def _fmt(line: float) -> str:
-    return f"{line:.1f}".rstrip("0").rstrip(".") if abs(line - round(line)) > 1e-9 else str(int(round(line)))
+    return f"{line:.2f}".rstrip("0").rstrip(".") if abs(line - round(line)) > 1e-9 else str(int(round(line)))
 
 
 def short_selection(market: str, selection: str, pick: Optional[str], line: Optional[float], sport: str) -> str:
+    if market == "x12":   # fotbollens 1X2
+        return "X" if pick == "Oavgjort" else selection
     if market == "prop_ppp" and pick in ("Over", "Under"):
         return "Ja" if pick == "Over" else "Nej"
     if pick in ("Over", "Under") and line is not None and (market == "totals" or market.startswith("prop_")):

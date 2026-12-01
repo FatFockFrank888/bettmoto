@@ -242,6 +242,7 @@ table.box tr.tot td { font-weight: 700; color: var(--text-dim); }
       <button data-sport="props">Props</button>
       <button data-sport="nhl">NHL</button>
       <button data-sport="nhlprops">NHL-props</button>
+      <button data-sport="soccer">Fotboll</button>
     </div>
     <div class="spacer"></div>
     <span class="offline" id="offline">Offline – visar senast hämtade data</span>
@@ -279,7 +280,7 @@ table.box tr.tot td { font-weight: 700; color: var(--text-dim); }
 const REFRESH_MS = 60000;
 const WEBHOOK_URL = "__WEBHOOK_URL__";
 const TAKE_SECRET = "__TAKE_SECRET__";
-const MARKET = {h2h: "Matchvinnare", spreads: "Handikapp", totals: "Totalt",
+const MARKET = {x12: "1X2 (90 min)", h2h: "Matchvinnare", spreads: "Handikapp", totals: "Totalt",
   prop_pts: "Poäng", prop_reb: "Returer", prop_ast: "Assist", prop_fg3m: "Trepoängare", prop_pr: "Poäng + returer",
   prop_pa: "Poäng + assist", prop_ra: "Returer + assist", prop_pra: "P + R + A",
   prop_sog: "Skott på mål", prop_ppp: "Powerplay-poäng"};
@@ -290,9 +291,10 @@ const BOOK = {paf: "Paf", svenskaspel: "Svenska Spel", atg: "ATG"};
 // Kort spel-etikett (användarens önskemål 2026-12-01): match och marknad står redan bredvid, så
 // powerplay-poäng = "Ja"/"Nej", spelarprops och totaler = "Ö 2.5"/"U 2.5". Lagspel behåller lagnamnet.
 // Samma regler som src/utils/labels.py (Telegram). Databasens selection ändras inte.
-const fmtLine = v => Number.isInteger(v) ? String(v) : String(Math.round(v * 10) / 10);
+const fmtLine = v => Number.isInteger(v) ? String(v) : String(Math.round(v * 100) / 100);   // kvartslinjer 2.25
 function shortSel(b) {
   const ou = b.pick === "Over" ? "Ö" : b.pick === "Under" ? "U" : null;
+  if (b.market === "x12") return b.pick === "Oavgjort" ? "X" : b.selection;
   if (b.market === "prop_ppp" && ou) return ou === "Ö" ? "Ja" : "Nej";
   if (ou && b.line != null && (b.market === "totals" || isProp(b))) return `${ou} ${fmtLine(b.line)}${sport === "tennis" ? " games" : ""}`;
   return b.selection + (sport === "tennis" && b.market !== "h2h" ? " games" : "");
@@ -338,7 +340,7 @@ const STATUS = {SUGGESTED: "FÖRSLAG", PENDING: "ÖPPET", WON: "VUNNET", LOST: "
 // Direktlänkar (t.ex. från Telegram): ?sport=tennis#analys öppnar rätt sport och flik direkt.
 const VIEWS = ["spel", "analys", "bokforing", "skugga", "modell"];
 const CAT = {taken: "Tagen", untaken: "Ej tagen", withdrawn: "Indragen", open: "Öppen"};
-let sport = ["tennis", "props", "nhl", "nhlprops"].includes(new URLSearchParams(location.search).get("sport"))
+let sport = ["tennis", "props", "nhl", "nhlprops", "soccer"].includes(new URLSearchParams(location.search).get("sport"))
   ? new URLSearchParams(location.search).get("sport") : "nba";
 let view = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "spel";
 let data = null;
@@ -738,7 +740,7 @@ function betCard(b, withButton) {
       <div><label>${isCons(b) ? "Värde" : "Edge"}</label><span class="num pos">${b.edge_pct.toFixed(1)} %</span></div>
     </div>
     ${withButton ? `<button class="take" data-m="${esc(b.match_id)}" data-k="${esc(b.market)}" data-s="${esc(b.selection)}">✅ Ta spelet</button>` : ""}
-    <button class="mvbtn" data-ev="${esc(isProp(b) ? gameOf(b) : b.match_id)}">📊 Matchvy</button>
+    ${sport === "soccer" ? "" : `<button class="mvbtn" data-ev="${esc(isProp(b) ? gameOf(b) : b.match_id)}">📊 Matchvy</button>`}
   </div>`;
 }
 
@@ -830,7 +832,7 @@ function analysisCard(b) {
           ${prices ? `<li>Priser: ${prices}</li>` : ""}
         </ul>
         ${explainHtml(b)}
-        <button class="mvbtn" data-ev="${esc(isProp(b) ? gameOf(b) : b.match_id)}">📊 Matchvy</button>
+        ${sport === "soccer" ? "" : `<button class="mvbtn" data-ev="${esc(isProp(b) ? gameOf(b) : b.match_id)}">📊 Matchvy</button>`}
       </div>
       <div>
         ${(a.series || []).map(s => seriesChart(s, u)).join("") || '<div class="sub">Ingen historik i datan.</div>'}
@@ -951,6 +953,17 @@ function splitHtml(S) {
     </table></div></div><div class="mt"></div>`;
 }
 
+// Konsensusmotorn: läge per marknad (skuggbeslut mot Pinnacles stängning, släppt/skugga).
+function consHtml(C) {
+  if (!C.length) return "";
+  const rows = C.map(c => `<tr><td>${MARKET[c.market] || c.market}</td><td class="r num">${c.n}</td>
+    <td class="r num ${c.avg_pct > 0 ? "pos" : c.avg_pct < 0 ? "neg" : ""}">${c.avg_pct == null ? "–" : (c.avg_pct > 0 ? "+" : "") + c.avg_pct.toFixed(2) + " %"}${c.se_pct != null ? ` <span class="sub">± ${c.se_pct.toFixed(2)}</span>` : ""}</td>
+    <td>${c.live ? '<b class="pos">Släppt</b>' : `Skugga (${Math.min(c.n, c.need_n)}/${c.need_n})`}</td></tr>`).join("");
+  return `<div class="card" style="margin-top:14px"><h3 style="margin:0 0 6px">Konsensusmotorn</h3>
+    <div class="note" style="margin:0 0 10px">Spel där Kambi betalar bättre än de skarpa källornas pris (Pinnacle m.fl.). En marknad släpps för riktiga förslag när ${C[0].need_n} skuggbeslut slår Pinnacles stängning med minst ${C[0].need_t} standardfel (CLV = vårt odds × stängningens sannolikhet − 1). Högre CLV är bättre.</div>
+    <table class="tbl"><tr><th>Marknad</th><th class="r">Beslut</th><th class="r">CLV mot Pinnacle</th><th>Läge</th></tr>${rows}</table></div>`;
+}
+
 function mvmHtml(M) {
   if (!M || !M.total || !M.total.n) {
     return `<div class="card mt"><h2 class="sec">Modell mot marknad</h2><div class="sub">Huvudlinjerna för varje analyserad match
@@ -993,6 +1006,7 @@ function render() {
     + ledgerHtml(data.ledger, data.bets, false);
   document.getElementById("modell").innerHTML = splitHtml(data.suggestions)
     + ledgerHtml(data.recommended_ledger || {total: {}, by_market: {}, curve: [], calibration: []}, data.recommended || [], false, true)
+    + consHtml(data.consensus || [])
     + mvmHtml(data.model_vs_market);
   document.getElementById("skugga").innerHTML = ledgerHtml(data.shadow_ledger, data.shadow || [], true);
   document.getElementById("c-skugga").textContent = (data.shadow || []).filter(s => s.status === "SHADOW").length || "";

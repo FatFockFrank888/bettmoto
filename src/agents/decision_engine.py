@@ -19,12 +19,12 @@ from pydantic import BaseModel, Field
 from src.agents.injury_classifier import InjuryFact
 from src.utils.math_utils import EDGE_LOW, calculate_stealth_kelly
 
-Market = Literal["h2h", "spreads", "totals",
+Market = Literal["h2h", "spreads", "totals", "x12",   # x12 = fotbollens 1X2 (fas C)
                  # Player props (2026-11-30, src/props/): spelarens statistik över/under en linje
                  "prop_pts", "prop_reb", "prop_ast", "prop_fg3m", "prop_pr", "prop_pa", "prop_ra", "prop_pra",
                  # NHL-props (2026-12-01, src/props/nhl_pipeline.py): skott på mål, minst en powerplay-poäng
                  "prop_sog", "prop_ppp"]
-Sport = Literal["tennis", "nba", "props", "nhl", "nhlprops"]
+Sport = Literal["tennis", "nba", "props", "nhl", "nhlprops", "soccer"]
 
 
 @dataclass(frozen=True)

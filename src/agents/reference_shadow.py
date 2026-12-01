@@ -38,7 +38,9 @@ REF_VALUE_MAX = 0.15       # högre = troligen annan linje/regel hos källan -> 
 SOURCE_DISAGREE = 0.06     # källor längre isär (sannolikhet) = datafel
 CLOSE_FRESH_MIN = 90
 VALUE_BUCKETS = ((0.01, 0.02), (0.02, 0.04), (0.04, 0.07), (0.07, 0.15))
-REF_SPORTS = ("nba", "nhl", "tennis")
+REF_SPORTS = ("nba", "nhl", "tennis", "soccer")
+SOCCER_HOURS = 24.0
+SOCCER_MAX_EVENTS = 150        # Kambi-anrop: 2 per match (Paf + Svenska Spel)
 
 
 def _key(market: str, side: str, line: Optional[float]) -> tuple[str, str, int]:
@@ -67,6 +69,8 @@ def _row_key(row: dict, names: dict[str, str]) -> Optional[tuple[str, str, int]]
     """Ett sparat förslags (market, side, line_key) - samma nyckel som Kambi-linjen det kom från."""
     if row["market"] == "totals":
         side = "over" if row.get("pick") == "Over" else "under" if row.get("pick") == "Under" else None
+    elif row["market"] == "x12" and row.get("pick") == "Oavgjort":
+        side = "draw"
     else:
         side = next((k for k, v in names.items() if v == row.get("pick")), None)
     return None if side is None else _key(row["market"], side, row.get("line"))
@@ -145,9 +149,12 @@ def record_match(db: DatabaseManager, book: RefBook, sport: str, match_id: str, 
     st = start.isoformat() if start else None
     rows: list[dict[str, Any]] = []
     by_key: dict[tuple, dict[str, float]] = {}
+    pin_limit: dict[tuple, Optional[float]] = {}
     for q in refs:
-        if q.market == "x12":
-            continue                       # trevägs finns inte bland Kambi-linjerna vi läser (NBA/NHL/tennis)
+        if q.market == "x12" and sport != "soccer":
+            continue                       # trevägs finns bara i fotboll bland Kambi-linjerna vi läser
+        if q.source == "pinnacle":
+            pin_limit[_key(q.market, q.side, q.line)] = q.limit
         rows.append({"match_id": match_id, "sport": sport, "source": q.source, "market": q.market, "side": q.side,
                      "line": q.line, "is_main": q.is_main, "odds": q.odds, "fair_prob": q.fair_prob,
                      "src_open_odds": q.open_odds, "src_open_fair": q.open_fair, "limit_amt": q.limit, "start_time": st})
@@ -174,7 +181,10 @@ def record_match(db: DatabaseManager, book: RefBook, sport: str, match_id: str, 
         if not fairs:
             continue
         counts["with_ref"] += 1
-        p = ce.fair_prob(fairs, weights, ln.market in main_ok)
+        min_lim = ce.PIN_MIN_LIMIT.get(sport)
+        if min_lim is not None and "pinnacle" in fairs and (pin_limit.get(k) or 0) < min_lim:
+            fairs = {s2: v for s2, v in fairs.items() if s2 != "pinnacle"}   # svag Pinnacle-linje räknas inte
+        p = ce.fair_prob(fairs, weights, ln.market in main_ok, solo_ok=min_lim is not None) if fairs else None
         fair[k] = p
         if p is None:
             counts["disagree"] += len(fairs) >= 2
@@ -187,11 +197,11 @@ def record_match(db: DatabaseManager, book: RefBook, sport: str, match_id: str, 
                                      "sources_json": json.dumps({k2: round(v, 5) for k2, v in fairs.items()}),
                                      "value_pct": round(100 * value, 3), "start_time": st}, now=now)
             counts["candidates"] += 1
-        if ce.eligible(value, p, ln.is_main_line):
+        if ce.eligible(value, p, ln.is_main_line, sport, ln.best_price):
             if ln.market not in best_market or value > best_market[ln.market][0]:
                 best_market[ln.market] = (value, ln, p)
             if ctx and f"{sport}:{ln.market}" in ctx.live:
-                dim = ce.DIMENSION[ln.market]
+                dim = ce.dimension(sport, ln.market)
                 if dim not in best or value > best[dim][0]:
                     best[dim] = (value, ln, p, fairs)
     # Motorns beslut i skugga (grindens underlag): första spelbara utfallet per marknad, med priset just då.
@@ -309,6 +319,9 @@ def collect(db: DatabaseManager, now: Optional[datetime] = None, book: Optional[
     total: dict[str, Any] = {"matches": 0, "refs": 0, "with_ref": 0, "candidates": 0, "disagree": 0,
                              "suggested": 0, "withdrawn": 0, "errors": 0}
     for sport in sports:
+        if sport == "soccer":
+            _collect_soccer(db, book, now, ctx, total)
+            continue
         for kkey in (("atp", "wta") if sport == "tennis" else (sport,)):
             try:
                 upcoming = ef.fetch_upcoming_matches(kkey, now, window_hours=36)
@@ -349,6 +362,40 @@ def collect(db: DatabaseManager, now: Optional[datetime] = None, book: Optional[
         total["live_markets"] = sorted(ctx.live)
         total["weights"] = {s: round(v, 3) for s, v in ctx.weights.items()}
     return total
+
+
+def _collect_soccer(db: DatabaseManager, book: RefBook, now: datetime, ctx: Optional[EngineCtx],
+                    total: dict[str, Any]) -> None:
+    """Fotboll: Kambis matcher (alla ligor, utan e-sport) som har en skarp referens (Pinnacle eller
+    DraftKings i bulk) - först då hämtas Kambis priser (sparar anrop). Match-id 'k<Kambi-id>'."""
+    from src.data_fetchers import kambi_football as kf
+    from src.data_fetchers.references import match_side_map
+    try:
+        events = kf.fetch_events(now, hours=SOCCER_HOURS)
+        bulk = book._load("soccer")
+    except Exception:
+        log.exception("Referenser: kunde inte hämta fotbollsmatcher.")
+        total["errors"] += 1
+        return
+    refs = {(q.source, q.ref_id): q for q in bulk}
+    wanted = [ev for ev in sorted(events, key=lambda e: e.start)
+              if any(match_side_map("soccer", ev.home, ev.away, ev.start, q.home, q.away, q.start)
+                     for q in refs.values())]
+    total["soccer_kambi_events"] = len(events)
+    total["soccer_with_ref"] = len(wanted)
+    for ev in wanted[:SOCCER_MAX_EVENTS]:
+        try:
+            lines = kf.fetch_lines(ev)
+            if not lines:
+                continue
+            c = record_match(db, book, "soccer", f"k{ev.event_id}", f"{ev.home} – {ev.away}", ev.home, ev.away,
+                             ev.start, lines, now, ctx=ctx)
+            total["matches"] += 1
+            for k in ("refs", "with_ref", "candidates", "disagree", "suggested", "withdrawn"):
+                total[k] += c[k]
+        except Exception:
+            log.exception("Referenser: fel i fotbollsmatch %s - fortsätter.", ev.event_id)
+            total["errors"] += 1
 
 
 def _close(quotes: list[dict], start: datetime) -> dict[str, float]:

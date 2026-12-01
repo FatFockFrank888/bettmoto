@@ -71,6 +71,11 @@ def _post_succeeded(resp: Optional[dict]) -> bool:
     return resp is not None and not (isinstance(resp, dict) and resp.get("ok") is False)
 
 
+def _dim(sport: str, market: str) -> str:
+    """Fotboll: 1X2, handikapp och total hänger ihop - ett spel per match (konsensusmotorn fas C)."""
+    return "match" if sport == "soccer" else dimension_of(market)
+
+
 def suggest_bet(
     decision: DecisionResult, db: DatabaseManager, telegram_token: Optional[str] = None,
     telegram_chat_id: Optional[str] = None, telegram_post: PostFn = http_post_json,
@@ -81,11 +86,11 @@ def suggest_bet(
     via Telegram med "Ta spelet"-knapp, om Telegram är konfigurerat."""
     if decision.stealth_status != "PASS":
         return "NOT_PASS"
-    dim = dimension_of(decision.market)
+    dim = _dim(decision.sport, decision.market)
     existing = db.get_bets_for_match(decision.match_id)
-    # Högst ETT riktigt spel per match och dimension (sida/total) - även om linjen eller sidan
-    # flyttar sig mellan två körningar ska samma match inte ge ett andra förslag i samma dimension.
-    if any(not r.get("is_shadow") and dimension_of(r["market"]) == dim for r in existing):
+    # Högst ETT riktigt spel per match och dimension (sida/total; fotboll: hela matchen) - även om linjen
+    # eller sidan flyttar sig mellan två körningar ska samma match inte ge ett andra förslag i samma dimension.
+    if any(not r.get("is_shadow") and _dim(r.get("sport") or decision.sport, r["market"]) == dim for r in existing):
         return "DUPLICATE"
     same = next((r for r in existing if r["market"] == decision.market and r["selection"] == decision.selection), None)
     if same is not None:

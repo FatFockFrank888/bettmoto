@@ -274,10 +274,40 @@ def _sport_payload(db: DatabaseManager, sport: str, live_scores: list[ef.LiveSco
         "recommended_ledger": ledger(as_settled_rows(rows)),
         "recommended": [{**_bet_to_json(r), "category": r["category"]} for r in sorted(
             as_settled_rows(rows), key=lambda r: (r.get("start_time") or "", r["created_at"]), reverse=True)[:300]],
+        "consensus": _consensus_status(db, sport, now),
         "suggestions": {cat or "all": ledger(as_settled_rows(rows, cat))["total"]
                         for cat in (None, "taken", "untaken", "withdrawn")}
                        | {"open": sum(1 for r in rows if category(r) == "open")},
     }
+
+
+_CONS_SPORT = {"nba": "nba", "nhl": "nhl", "tennis": "tennis", "soccer": "soccer"}
+
+
+def _consensus_status(db: DatabaseManager, sport: str, now: datetime) -> list[dict[str, Any]]:
+    """Konsensusmotorns läge per marknad för sporten: skuggbeslut med Pinnacle-stängning, snitt-CLV ± SE
+    och om marknaden är släppt (samma uträkning som grinden, reference_shadow.gate_clvs)."""
+    if sport not in _CONS_SPORT:
+        return []
+    try:
+        from src.agents.consensus_engine import GATE_MIN_N, GATE_T
+        from src.agents.reference_shadow import gate_clvs
+        live = set(json.loads(db.get_setting("consensus_live") or "[]"))
+        out = []
+        markets = ("x12", "spreads", "totals") if sport == "soccer" else ("h2h", "spreads", "totals")
+        clvs = gate_clvs(db, now)
+        for m in markets:
+            xs = [x for _t, x in clvs.get(f"{sport}:{m}", [])]
+            n = len(xs)
+            avg = sum(xs) / n if n else None
+            se = ((sum((x - avg) ** 2 for x in xs) / (n - 1)) ** 0.5 / n ** 0.5) if n > 1 else None
+            out.append({"market": m, "n": n, "avg_pct": round(100 * avg, 2) if avg is not None else None,
+                        "se_pct": round(100 * se, 2) if se is not None else None, "live": f"{sport}:{m}" in live,
+                        "need_n": GATE_MIN_N, "need_t": GATE_T})
+        return out
+    except Exception:
+        log.exception("Konsensusläget kunde inte byggas för %s.", sport)
+        return []
 
 
 def _fetch_live_safely(sport: ef.Sport, now: datetime, fetch: FetchJson) -> list[ef.LiveScore]:
@@ -304,6 +334,7 @@ def build_site(
     (out_dir / "props").mkdir(parents=True, exist_ok=True)
     (out_dir / "nhl").mkdir(parents=True, exist_ok=True)
     (out_dir / "nhlprops").mkdir(parents=True, exist_ok=True)
+    (out_dir / "soccer").mkdir(parents=True, exist_ok=True)
 
     nba_live = _fetch_live_safely("nba", now, fetch)
     nhl_live = _fetch_live_safely("nhl", now, fetch)
@@ -319,6 +350,9 @@ def build_site(
         json.dumps(_sport_payload(db, "nhl", nhl_live, now)), encoding="utf-8")
     (out_dir / "nhlprops" / "data.json").write_text(
         json.dumps(_sport_payload(db, "nhlprops", nhl_live, now)), encoding="utf-8")
+    # Fotboll (konsensusmotorn fas C): ingen livescore än - spelen, bokföringen och motorns läge.
+    (out_dir / "soccer" / "data.json").write_text(
+        json.dumps(_sport_payload(db, "soccer", [], now)), encoding="utf-8")
 
     web_src = web_src or (Path(__file__).resolve().parent.parent / "web")
     index_src = web_src / "index.html"

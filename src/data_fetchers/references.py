@@ -38,8 +38,10 @@ PIN_SPORTS = {"nba": 4, "nhl": 19, "soccer": 29, "tennis": 33}
 SMK_BASE = "https://api.smarkets.com/v3"
 SMK_TYPES = {"soccer": "football_match", "tennis": "tennis_match"}
 SMK_SPREAD_MAX = 400          # baspunkter (4 procentenheter)
-ESPN_SB = "https://site.api.espn.com/apis/site/v2/sports/{path}/scoreboard?dates={ymd}"
-ESPN_PATHS = {"nba": "basketball/nba", "nhl": "hockey/nhl"}
+SMK_MAX_EVENTS = 60           # Smarkets-matcher per körning (3 anrop/match, 0.5 s takt - propsboten: 80)
+ESPN_SB = "https://site.api.espn.com/apis/site/v2/sports/{path}/scoreboard?dates={ymd}&limit=1000"
+# soccer/all = ESPN:s samlade tavla (verifierat 2026-12-01: 80-90 matcher/dag med DraftKings-odds, större ligor)
+ESPN_PATHS = {"nba": "basketball/nba", "nhl": "hockey/nhl", "soccer": "soccer/all"}
 
 Getter = Optional[Callable[[str, dict, dict], Optional[object]]]     # (url, params, headers) -> JSON eller None
 
@@ -192,12 +194,20 @@ def _num_line(s) -> Optional[float]:
     return float(m.group(0)) if m else None
 
 
+def _now(side: Optional[dict]) -> dict:
+    side = side or {}
+    return side.get("current") or side.get("close") or {}
+
+
 def parse_espn_dk(sport: str, scoreboard: dict) -> list[RefQuote]:
     out: list[RefQuote] = []
     for ev in (scoreboard or {}).get("events") or []:
-        comp = (ev.get("competitions") or [{}])[0]
-        odds = next((o for o in comp.get("odds") or [] if (o.get("provider") or {}).get("id") == "100"), None)
-        cs = {c.get("homeAway"): c for c in comp.get("competitors") or []}
+        if not isinstance(ev, dict):
+            continue
+        comp = (ev.get("competitions") or [{}])[0] or {}
+        odds = next((o for o in comp.get("odds") or [] if isinstance(o, dict)
+                     and (o.get("provider") or {}).get("id") == "100"), None)
+        cs = {c.get("homeAway"): c for c in comp.get("competitors") or [] if isinstance(c, dict)}
         st = _ts(comp.get("date") or ev.get("date"))
         if odds is None or "home" not in cs or "away" not in cs or st is None:
             continue
@@ -205,7 +215,8 @@ def parse_espn_dk(sport: str, scoreboard: dict) -> list[RefQuote]:
         base = dict(source="draftkings", sport=sport, home=home, away=away, start=st, ref_id=str(ev.get("id")))
 
         def pair(sides, getter, market, line_of=None):
-            o_now = [american_to_decimal(getter(s, "close")) for s in sides]
+            # "current" = DraftKings pris just nu; "close" kan ligga efter (verifierat 2026-12-01: +135 mot +145).
+            o_now = [american_to_decimal(getter(s, "current") or getter(s, "close")) for s in sides]
             o_open = [american_to_decimal(getter(s, "open")) for s in sides]
             if not all(o and o > 1 for o in o_now):
                 return
@@ -216,21 +227,23 @@ def parse_espn_dk(sport: str, scoreboard: dict) -> list[RefQuote]:
                 out.append(RefQuote(market=market, side=s, line=line_of(s) if line_of else None, odds=o, fair_prob=p,
                                     open_odds=oo, open_fair=po, **base))
         ml = odds.get("moneyline") or {}
-        g = lambda s, when: ((ml.get(s) or {}).get(when) or {}).get("odds")
+        g = lambda s, when: ((ml.get(s) or {}).get(when) or {}).get("odds")      # "current" saknas -> "close" (o_now)
         if "draw" in ml:
             pair(("home", "draw", "away"), g, "x12")
         else:
             pair(("home", "away"), g, "h2h")
         ps = odds.get("pointSpread") or {}
         if ps.get("home") and ps.get("away"):
-            line = lambda s: _num_line(((ps.get(s) or {}).get("close") or {}).get("line"))
+            line = lambda s: _num_line(_now(ps.get(s)).get("line"))
             if line("home") is not None and line("away") is not None and abs(line("home") + line("away")) < 1e-9:
-                pair(("home", "away"), lambda s, w: ((ps.get(s) or {}).get(w) or {}).get("odds"), "spreads", line)
+                pair(("home", "away"), lambda s, w: (_now(ps.get(s)) if w != "open" else (ps.get(s) or {}).get("open") or {}).get("odds"),
+                     "spreads", line)
         tot = odds.get("total") or {}
         if tot.get("over") and tot.get("under"):
-            line = lambda s: _num_line(((tot.get(s) or {}).get("close") or {}).get("line"))
+            line = lambda s: _num_line(_now(tot.get(s)).get("line"))
             if line("over") is not None and line("over") == line("under"):
-                pair(("over", "under"), lambda s, w: ((tot.get(s) or {}).get(w) or {}).get("odds"), "totals", line)
+                pair(("over", "under"), lambda s, w: (_now(tot.get(s)) if w != "open" else (tot.get(s) or {}).get("open") or {}).get("odds"),
+                     "totals", line)
     return out
 
 
@@ -382,8 +395,38 @@ def _tennis_parts(name: str) -> tuple[str, Optional[str]]:
     return long_toks[-1], (toks[0][0] if len(toks) > 1 else None)
 
 
+_TEAM_NOISE = ("fc", "cf", "afc", "sc", "ac", "ssc", "as", "tsg", "vfb", "vfl", "rb", "bk", "if", "ff", "fk", "sk",
+               "the", "club", "calcio", "cd", "ud", "sd", "ca", "1899", "1900", "1904", "1909", "04", "05")
+_TEAM_MARKER_WORDS = {"women", "w", "ii", "b", "reserve", "reserves", "youth", "academy", "olympic"}
+
+
+def _team_markers(name: str) -> set[str]:
+    """Ungdoms-/dam-/B-lagsmarkörer som ord: 'u21', 'u 21', 'women', 'ii', 'b' ..."""
+    toks = _norm(name).split()
+    out = {t for t in toks if t in _TEAM_MARKER_WORDS}
+    for i, t in enumerate(toks):
+        age = None
+        if t.startswith("u") and t[1:].isdigit():
+            age = t[1:]
+        elif t == "u" and i + 1 < len(toks) and toks[i + 1].isdigit():
+            age = toks[i + 1]
+        if age is not None and 15 <= int(age) <= 23:
+            out.add("u" + str(int(age)))
+    return out
+
+
+def team_key(name: str) -> str:
+    return " ".join(t for t in _norm(name).split() if t not in _TEAM_NOISE)
+
+
 def name_score(a: str, b: str, sport: str) -> float:
     from rapidfuzz import fuzz
+    if sport == "soccer":
+        # Ungdoms-, dam- och B-lag får aldrig blandas ihop med A-laget, hur lika namnen än är.
+        if _team_markers(a) != _team_markers(b):
+            return 0.0
+        ka, kb = team_key(a), team_key(b)
+        return max(fuzz.ratio(ka, kb), fuzz.token_sort_ratio(ka, kb))
     if sport == "tennis":
         (sa, ia), (sb, ib) = _tennis_parts(a), _tennis_parts(b)
         if ia and ib and ia != ib:
@@ -392,7 +435,8 @@ def name_score(a: str, b: str, sport: str) -> float:
     return fuzz.token_sort_ratio(_norm(a), _norm(b))
 
 
-START_TOL_H = {"tennis": 8.0}
+START_TOL_H = {"tennis": 8.0, "soccer": 2.0}
+MIN_NAME_SCORE = {"soccer": 80.0}       # lagnamn skrivs olika mellan bolagen; 88 gäller spelarnamn (CLAUDE.md)
 
 
 def match_side_map(sport: str, name_a: str, name_b: str, start: Optional[datetime],
@@ -403,7 +447,7 @@ def match_side_map(sport: str, name_a: str, name_b: str, start: Optional[datetim
         return None
     straight = min(name_score(name_a, ref_home, sport), name_score(name_b, ref_away, sport))
     swapped = min(name_score(name_a, ref_away, sport), name_score(name_b, ref_home, sport))
-    if max(straight, swapped) < 88 or straight == swapped:
+    if max(straight, swapped) < MIN_NAME_SCORE.get(sport, 88.0) or straight == swapped:
         return None
     return {"home": "a", "away": "b"} if straight > swapped else {"home": "b", "away": "a"}
 
@@ -448,7 +492,7 @@ class RefBook:
         self.key = pinnacle_key if pinnacle_key is not None else os.environ.get("PINNACLE_GUEST_KEY")
         self._bulk: dict[str, list[RefQuote]] = {}
         self._smk_events: dict[str, list[SmkEvent]] = {}
-        self._smk_quotes: dict[str, list[RefQuote]] = {}
+        self._smk_quotes: dict[tuple[str, str], list[RefQuote]] = {}
         self.status: dict[str, str] = {}
 
     def _load(self, sport: str) -> list[RefQuote]:
@@ -480,10 +524,12 @@ class RefBook:
                     self.status[f"smarkets/{sport}"] = f"{len(self._smk_events[sport])} matcher"
                 evs = [e for e in self._smk_events[sport]
                        if match_side_map(sport, name_a, name_b, start, e.home, e.away, e.start)]
-                if len(evs) == 1:
-                    if evs[0].id not in self._smk_quotes:
-                        self._smk_quotes[evs[0].id] = smarkets_quotes(sport, evs[0], self.get)
-                    out += quotes_for_match(self._smk_quotes[evs[0].id], sport, name_a, name_b, start)
+                key = (sport, evs[0].id) if len(evs) == 1 else None
+                n_sport = sum(1 for k in self._smk_quotes if k[0] == sport)     # taket gäller per sport
+                if key is not None and (key in self._smk_quotes or n_sport < SMK_MAX_EVENTS):
+                    if key not in self._smk_quotes:
+                        self._smk_quotes[key] = smarkets_quotes(sport, evs[0], self.get)
+                    out += quotes_for_match(self._smk_quotes[key], sport, name_a, name_b, start)
             except Exception:
                 log.exception("Smarkets %s kunde inte läsas.", sport)
         return out

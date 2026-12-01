@@ -51,7 +51,8 @@ def dimension_of(market: str) -> Dimension:
 
 def format_line(line: float, signed: bool) -> str:
     """-5.5 -> '-5.5', 5.0 -> '+5', 220.5 -> '220.5' (signed=False för totals)."""
-    txt = f"{line:.1f}".rstrip("0").rstrip(".") if abs(line - round(line)) > 1e-9 else str(int(round(line)))
+    # Två decimaler: fotbollens kvartslinjer (2.25) får aldrig avrundas till 2.2.
+    txt = f"{line:.2f}".rstrip("0").rstrip(".") if abs(line - round(line)) > 1e-9 else str(int(round(line)))
     if signed and line > 0:
         txt = "+" + txt
     return txt
@@ -63,6 +64,8 @@ def selection_label(line: MarketLine, names: dict[str, str]) -> tuple[str, str]:
     if line.market == "totals":
         pick = "Over" if line.side == "over" else "Under"
         return f"{pick} {format_line(line.line, signed=False)}", pick   # type: ignore[arg-type]
+    if line.market == "x12" and line.side == "draw":
+        return "Oavgjort", "Oavgjort"
     name = names[line.side]
     if line.market == "spreads":
         return f"{name} {format_line(line.line, signed=True)}", name   # type: ignore[arg-type]

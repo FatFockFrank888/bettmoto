@@ -548,6 +548,30 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   `consensus_live`, Telegram-besked vid ändring, rad i morgonsammanfattningen. Från start: allt skugga.
 - Sajten märker motorns förslag ("skarp konsensus", "Värde", "Kambi (devig)").
 
+## 30. KONSENSUSMOTORN FAS C: FOTBOLLSSIDOR (2026-12-01)
+- **Matchkälla = Kambi** (`src/data_fetchers/kambi_football.py`): alla fotbollsmatcher inom 24 h utom
+  e-sport (~60 av ~150 är e-sport, verifierat live). "Full Time" = 1X2 över 90 min, "Asian Handicap"
+  (sidans egen linje, kvartslinjer), "Total Goals"/"Asian Total". Paf + Svenska Spel (delar oftast pris).
+  Match-id `k<Kambi-id>`. Kambis priser hämtas bara för matcher med skarp referens i bulk (Pinnacle/
+  DraftKings) - högst 150 per körning; Smarkets högst 60 matcher per körning (takt + 429).
+- **DraftKings via ESPN `soccer/all`** (80-90 matcher/dag, större ligor). Viktigt fynd: ESPN har ett
+  `current`-pris utöver `close` och de skiljer sig - `current` läses först (gäller även NBA/NHL).
+- **Lagnamn**: `references.team_key` (brusord som FC/AC/CF bort, bara hela ord) + tröskel 80 (88 gäller
+  spelarnamn); ungdoms-, dam- och B-lag (U21, Women, II, B ...) blandas aldrig med A-laget. Lokalt
+  verifierat: Kambi mot DraftKings deviggat snitt 1.2 pe, max 4.3 pe på 238 linjer = rätt matcher.
+- **Fotbollsregler (propsbotens beprövade)**: ETT spel per match (1X2, handikapp och total hänger ihop -
+  även i `suggest_bet`), värde 2-10 %, odds 1.40-6.00, en Pinnacle-linje räknas bara med insatstak >= 500
+  och då räcker Pinnacle ensam (mindre ligor har oftast ingen annan källa - där var Kambi oftast fel).
+  Marknader `soccer:x12|spreads|totals` släpps per marknad som övriga (50 skuggbeslut, CLV >= 2 SE).
+- **Rättning** (`src/soccer_grader.py`, egen rättare - `grader.py` hoppar över 'soccer'): ESPN:s
+  fotbollstavla på lagnamn + avspark (UTC-dagen och dagen 5 h tidigare); 90 minuter, vid förlängning/
+  straffar = summan av de två första periodernas mål ur summary (verifierat live). Kvartslinje = halv
+  vinst/halv förlust (WON/LOST med halva beloppet), hel linje exakt = VOID. Ej hittad på 14 dygn = öppen.
+- Sajten: sportknappen "Fotboll" (spel, bokföring, Modellen) + panelen "Konsensusmotorn" (alla sporter:
+  beslut, CLV mot Pinnacle ± SE, släppt/skugga). Linjer visas med två decimaler (2.25, aldrig 2.2).
+- **Kvar före riktiga fotbollspengar**: Code.gs routar allt som inte är nba/props till TENNIS-arket -
+  NHL- och fotbollsspel hamnar där i Sheets tills egna ark finns (databasen och sajten är rätt).
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.

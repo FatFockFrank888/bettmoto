@@ -47,7 +47,7 @@ def _take_callback_data(sport: str, match_id: str, market: str, selection: str,
     return data
 
 
-MARKET_LABELS: dict[str, str] = {"h2h": "Matchvinnare", "spreads": "Handikapp", "totals": "Totalt",
+MARKET_LABELS: dict[str, str] = {"x12": "1X2 (90 min)", "h2h": "Matchvinnare", "spreads": "Handikapp", "totals": "Totalt",
                                  "prop_pts": "Spelarpoäng", "prop_reb": "Spelarreturer", "prop_ast": "Spelarassist",
                                  "prop_fg3m": "Trepoängare", "prop_pr": "Poäng + returer", "prop_pa": "Poäng + assist",
                                  "prop_ra": "Returer + assist", "prop_pra": "Poäng + returer + assist",

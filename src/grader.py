@@ -44,7 +44,7 @@ from src.utils.net_utils import FetchJson, http_get_json
 log = logging.getLogger(__name__)
 
 GRADE_LOOKBACK_DAYS = 10   # hur långt bakåt vi letar efter PENDING-matchers facit
-_PROP_SPORTS = ("props", "nhlprops")   # spelarmarknader rättas av src/props/grader.py resp. nhl_grader.py
+_PROP_SPORTS = ("props", "nhlprops", "soccer")   # egna rättare: src/props/grader.py, nhl_grader.py, src/soccer_grader.py
 
 
 @dataclass(frozen=True)

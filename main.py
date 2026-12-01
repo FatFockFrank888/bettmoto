@@ -266,6 +266,12 @@ def mode_grade(db: DatabaseManager, webhook_url: Optional[str], webhook_secret: 
         log.info("grade (NHL-props): %s", grade_nhl_props(db, on_real_graded=_props_graded_hook(db, webhook_url, webhook_secret)))
     except Exception:
         log.exception("grade (NHL-props): oväntat fel - försöker igen nästa körning.")
+    # Fotboll (konsensusmotorn fas C): egen rättning mot ESPN:s fotbollstavla, 90 minuter (src/soccer_grader.py).
+    try:
+        from src.soccer_grader import grade_soccer
+        log.info("grade (fotboll): %s", grade_soccer(db, webhook_url=webhook_url, webhook_secret=webhook_secret))
+    except Exception:
+        log.exception("grade (fotboll): oväntat fel - försöker igen nästa körning.")
     # Modellens bokföring: alla rekommenderade spel (tagna eller inte) till Sheets-fliken "Rekommenderade".
     try:
         from src.sheets_sync.suggestion_sync import sync_suggestions

@@ -43,6 +43,16 @@ GATE_OFF_WINDOW = 100
 FRACTIONAL_KELLY = 0.20
 MAX_BANKROLL_PCT = 0.025
 DIMENSION = {"h2h": "side", "spreads": "side", "totals": "total"}
+# Fotboll (fas C, propsbotens beprövade regler): 1X2, handikapp och total hänger ihop -> ETT spel per match;
+# värde över 10 % = gammal linje/fel match/nyhet; odds 1.40-6.00; Pinnacles insatstak >= 500 (lägre = svag
+# liga, linjen inte skarp) - och då räcker Pinnacle ensam som referens (mindre ligor saknar oftast andra).
+SPORT_VALUE_MAX = {"soccer": 0.10}
+SPORT_ODDS_RANGE = {"soccer": (1.40, 6.00)}
+PIN_MIN_LIMIT = {"soccer": 500.0}
+
+
+def dimension(sport: str, market: str) -> str:
+    return "match" if sport == "soccer" else DIMENSION.get(market, market)
 
 
 def _logit(p: float) -> float:
@@ -77,12 +87,14 @@ def agree(fairs: dict[str, float]) -> bool:
     return len(vals) >= 2 and max(vals) - min(vals) <= AGREE_MAX
 
 
-def fair_prob(fairs: dict[str, float], weights: dict[str, float], main_ok: bool) -> Optional[float]:
+def fair_prob(fairs: dict[str, float], weights: dict[str, float], main_ok: bool,
+              solo_ok: bool = False) -> Optional[float]:
+    """solo_ok: Pinnacle ensam godtas även utan bekräftad huvudlinje (fotboll med tillräckligt insatstak)."""
     fairs = {s: v for s, v in fairs.items() if v is not None and 0 < v < 1}
     if len(fairs) >= 2:
         if not agree(fairs):
             return None
-    elif not (len(fairs) == 1 and "pinnacle" in fairs and main_ok):
+    elif not (len(fairs) == 1 and "pinnacle" in fairs and (main_ok or solo_ok)):
         return None
     ws = {s: weights.get(s, 0.1) for s in fairs}
     tot = sum(ws.values())
@@ -99,8 +111,11 @@ def kelly_stake(p: float, odds: float, bankroll: float) -> float:
     return float(max(100, round(raw / 50) * 50))
 
 
-def eligible(value: float, p: float, is_main: bool) -> bool:
-    if not (VALUE_MIN <= value <= VALUE_MAX):
+def eligible(value: float, p: float, is_main: bool, sport: str = "", odds: Optional[float] = None) -> bool:
+    if not (VALUE_MIN <= value <= SPORT_VALUE_MAX.get(sport, VALUE_MAX)):
+        return False
+    rng = SPORT_ODDS_RANGE.get(sport)
+    if rng and odds is not None and not (rng[0] <= odds <= rng[1]):
         return False
     return is_main or ALT_PROB_RANGE[0] <= p <= ALT_PROB_RANGE[1]
 
