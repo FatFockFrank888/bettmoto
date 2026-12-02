@@ -275,10 +275,56 @@ def _sport_payload(db: DatabaseManager, sport: str, live_scores: list[ef.LiveSco
         "recommended": [{**_bet_to_json(r), "category": r["category"]} for r in sorted(
             as_settled_rows(rows), key=lambda r: (r.get("start_time") or "", r["created_at"]), reverse=True)[:300]],
         "consensus": _consensus_status(db, sport, now),
+        "engine_shadow": _engine_shadow_rows(db, sport, now),
         "suggestions": {cat or "all": ledger(as_settled_rows(rows, cat))["total"]
                         for cat in (None, "taken", "untaken", "withdrawn")}
                        | {"open": sum(1 for r in rows if category(r) == "open")},
     }
+
+
+def _engine_shadow_rows(db: DatabaseManager, sport: str, now: datetime, limit: int = 300) -> list[dict[str, Any]]:
+    """Konsensusmotorns skuggbeslut (engine_shadow) som läsbara rader: match, spelval, odds, rättvis
+    sannolikhet, värde och - efter start - CLV mot Pinnacles stängning. Nyaste först."""
+    if sport not in _CONS_SPORT:
+        return []
+    try:
+        from src.agents.reference_shadow import _close
+        from src.database.db_manager import parse_utc
+        rows = [r for r in db.get_engine_shadow() if r["sport"] == sport]
+        if not rows:
+            return []
+        cands = {(c["match_id"], c["market"], c["side"], c["line_key"]): c for c in db.get_ref_candidates(sport)}
+        names = {c["match_id"]: c.get("match_name") for c in cands.values()}
+        quotes: dict[tuple, list[dict]] = {}
+        for q in db.get_ref_quotes(sport):
+            quotes.setdefault((q["match_id"], q["market"], q["side"], q["line_key"]), []).append(q)
+        out = []
+        for r in sorted(rows, key=lambda x: (x.get("start_time") or "", x["first_at"]), reverse=True)[:limit]:
+            k = (r["match_id"], r["market"], r["side"], r["line_key"])
+            name = names.get(r["match_id"]) or r["match_id"]
+            home, _, away = name.partition(" – ")
+            if r["market"] == "totals":
+                pick = f"{'Över' if r['side'] == 'over' else 'Under'} {r['line']:g}"
+            elif r["side"] == "draw":
+                pick = "Oavgjort"
+            else:
+                team = home if r["side"] == "a" else away
+                pick = f"{team} {r['line']:+g}" if r["market"] == "spreads" and r["line"] is not None else team
+            start = parse_utc(r.get("start_time"))
+            clv = None
+            if start is not None and start <= now:
+                close = _close(quotes.get(k, []), start).get("pinnacle")
+                if close is not None:
+                    clv = round(100 * (r["odds"] * close - 1), 2)
+            c = cands.get(k) or {}
+            out.append({"match_name": name, "market": r["market"], "selection": pick, "odds": r["odds"],
+                        "book": c.get("book"), "fair_prob": round(r["fair_prob"], 4),
+                        "value_pct": r["value_pct"], "start_time": r.get("start_time"),
+                        "decided_at": r["first_at"], "clv_pct": clv, "started": start is not None and start <= now})
+        return out
+    except Exception:
+        log.exception("Konsensusmotorns skuggbeslut kunde inte byggas för %s.", sport)
+        return []
 
 
 _CONS_SPORT = {"nba": "nba", "nhl": "nhl", "tennis": "tennis", "soccer": "soccer"}

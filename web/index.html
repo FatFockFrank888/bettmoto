@@ -964,6 +964,19 @@ function consHtml(C) {
     <table class="tbl"><tr><th>Marknad</th><th class="r">Beslut</th><th class="r">CLV mot Pinnacle</th><th>Läge</th></tr>${rows}</table></div>`;
 }
 
+function engineShadowHtml(R) {
+  if (!R || !R.length) return "";
+  const fmt = t => t ? new Date(t).toLocaleString("sv-SE", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) : "–";
+  const rows = R.map(r => `<tr><td>${esc(r.match_name)}<div class="sub">${fmt(r.start_time)}</div></td>
+    <td>${esc(MARKET[r.market] || r.market)}</td><td><b>${esc(r.selection)}</b></td>
+    <td class="r num">${r.odds.toFixed(2)}</td><td class="r num">${(100 * r.fair_prob).toFixed(1)} %</td>
+    <td class="r num pos">+${r.value_pct.toFixed(1)} %</td>
+    <td class="r num ${r.clv_pct > 0 ? "pos" : r.clv_pct < 0 ? "neg" : ""}">${r.clv_pct == null ? (r.started ? "ingen stängning" : "väntar") : (r.clv_pct > 0 ? "+" : "") + r.clv_pct.toFixed(2) + " %"}</td></tr>`).join("");
+  return `<div class="card mt"><h2 class="sec">Konsensusmotorns skuggbeslut <span class="n">${R.length}</span></h2>
+    <div class="note" style="margin:0 0 10px">Beslut motorn hade fattat om marknaden varit släppt: Kambis odds mot de skarpa källornas rättvisa sannolikhet. CLV = odds × Pinnacles stängning − 1 (fylls i efter avspark). Inga pengar, ingen bokföring.</div>
+    <div class="tablewrap"><table><tr><th>Match</th><th>Marknad</th><th>Spelval</th><th class="r">Odds</th><th class="r">Rättvis</th><th class="r">Värde</th><th class="r">CLV</th></tr>${rows}</table></div></div>`;
+}
+
 function mvmHtml(M) {
   if (!M || !M.total || !M.total.n) {
     return `<div class="card mt"><h2 class="sec">Modell mot marknad</h2><div class="sub">Huvudlinjerna för varje analyserad match
@@ -1008,8 +1021,10 @@ function render() {
     + ledgerHtml(data.recommended_ledger || {total: {}, by_market: {}, curve: [], calibration: []}, data.recommended || [], false, true)
     + consHtml(data.consensus || [])
     + mvmHtml(data.model_vs_market);
-  document.getElementById("skugga").innerHTML = ledgerHtml(data.shadow_ledger, data.shadow || [], true);
-  document.getElementById("c-skugga").textContent = (data.shadow || []).filter(s => s.status === "SHADOW").length || "";
+  document.getElementById("skugga").innerHTML = ledgerHtml(data.shadow_ledger, data.shadow || [], true)
+    + engineShadowHtml(data.engine_shadow || []);
+  document.getElementById("c-skugga").textContent = ((data.shadow || []).filter(s => s.status === "SHADOW").length
+    + (data.engine_shadow || []).filter(r => !r.started).length) || "";
 }
 
 async function load() {
