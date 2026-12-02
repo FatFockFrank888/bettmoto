@@ -582,6 +582,22 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   datarader tömda, rubriker bytta. Code.gs routar via tabellen `ROUTES` per sport (nba, props, tennis, nhl,
   nhlprops, soccer); en okänd sport avvisas (`unknown_sport`) i stället för att hamna i tennisarket.
 
+## 31. FOTBOLLSUPPGRADERING STEG A + B1/B2 (2026-12-02)
+- **Sajt**: konsensusmotorns skuggbeslut (`engine_shadow`) visas som tabell i Skuggspel (`site_export._engine_shadow_rows`,
+  nyckel `engine_shadow` i varje sports data.json): match, spelval, odds, rättvis sannolikhet, värde, CLV efter avspark.
+  Skuggbeslut lagras INTE i `analyzed_matches` (ingen rättning/bokföring) - bara CLV mot Pinnacles stängning.
+- **Steg A** (`scripts/football_open_close.py`, football-data tidiga priser PSH/MaxH/AvgH + stängning, 38 377 matcher):
+  (1) mjukt pris = BÄSTA pris (Max) tidigt, värde 2-10 % mot Pinnacles tidiga pris, odds 1.40-6.00: 9 500 spel, CLV mot
+  Pinnacles stängning +2.51 % ± 0.17 (alla 7 säsonger positiva, topp-5-ligor +3.10, övriga +2.15, oavgjort +2.68 på 5 455 spel,
+  värdeband 7-10 % +4.60); ROI ca +0.9 % (varians). Snittpriset (Avg) ger nästan inga värdespel (n=21) - mjuka bolag skiljer sig
+  bara i enstaka bolag. Max är en ÖVERDRIVEN proxy för Kambi; sanningen mäts live. (2) MODELLEN: bästa vikt mot Pinnacles
+  TIDIGA pris = 0.00 (validering 2022-23), ingen fördel på testet - modellen förutsäger varken utfall eller stängningens
+  rörelse. Beslut: ingen modell i konsensusen; fotbollens kant är prisfördröjningen, inte modellen. xG prövas om i januari.
+- **B1/B2 Prisspår** (`ref_track`, bara fotboll): Kambi-odds + Pinnacle-sannolikhet per spelbar linje, en rad bara vid ändring,
+  rensas efter 21 d. `reference_shadow.track_report` (loggas i `--mode ref-report`): CLV per timmar före avspark och per
+  "Pinnacle flyttat mot, Kambi kvar / följt / ifrån / stilla" - mäter fördröjningen live. Skuggläge, ingen beslutsändring än.
+  Nästa (B3-B5): källtäckning (Smarkets-429, Polymarket), tätare fotbollsskanning, släpp av 1X2 när n >= 50.
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.

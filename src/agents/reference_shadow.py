@@ -39,6 +39,7 @@ SOURCE_DISAGREE = 0.06     # källor längre isär (sannolikhet) = datafel
 CLOSE_FRESH_MIN = 90
 VALUE_BUCKETS = ((0.01, 0.02), (0.02, 0.04), (0.04, 0.07), (0.07, 0.15))
 REF_SPORTS = ("nba", "nhl", "tennis", "soccer")
+TRACK_SPORTS = ("soccer",)       # prisspår (ref_track) - fotbollsuppgraderingen B1/B2
 SOCCER_HOURS = 24.0
 SOCCER_MAX_EVENTS = 150        # Kambi-anrop: 2 per match (Paf + Svenska Spel)
 # Tidsbudget: alla körningar delar kö med "Ta spelet" (bet-taken.yml) - fotbollen får aldrig göra live-körningen
@@ -207,6 +208,11 @@ def record_match(db: DatabaseManager, book: RefBook, sport: str, match_id: str, 
                 dim = ce.dimension(sport, ln.market)
                 if dim not in best or value > best[dim][0]:
                     best[dim] = (value, ln, p, fairs)
+    if sport in TRACK_SPORTS and best_market:
+        db.append_ref_track([{"match_id": match_id, "sport": sport, "market": ln.market, "side": ln.side,
+                              "line": ln.line, "kambi_odds": ln.best_price, "cons_fair": p, "start_time": st,
+                              "pin_fair": by_key.get(_key(ln.market, ln.side, ln.line), {}).get("pinnacle")}
+                             for _v, ln, p in best_market.values()], now=now)
     # Motorns beslut i skugga (grindens underlag): första spelbara utfallet per marknad, med priset just då.
     for value, ln, p in best_market.values():
         db.insert_engine_shadow({"match_id": match_id, "sport": sport, "market": ln.market, "side": ln.side,
@@ -365,6 +371,10 @@ def collect(db: DatabaseManager, now: Optional[datetime] = None, book: Optional[
                     log.exception("Referenser: fel i %s %s - fortsätter.", kkey, m.event_id)
                     total["errors"] += 1
         timing[sport] = round(time.monotonic() - t_sport, 1)
+    try:
+        db.prune_ref_track(now)
+    except Exception:
+        log.exception("Kunde inte rensa prisspåret.")
     total["sources"] = dict(book.status)
     total["seconds"] = timing
     from src.data_fetchers import references as _refs
@@ -472,6 +482,49 @@ def clv_report(db: DatabaseManager, now: Optional[datetime] = None) -> dict[str,
     return {"open": n_open, "started": n_started, "no_pinnacle_close": n_no_pin, "no_close": n_no_close,
             "groups": {g: {"pinnacle": _summ(pin.get(g, [])), "konsensus": _summ(cons.get(g, []))}
                                        for g in keys}}
+
+
+TRACK_HOUR_BUCKETS = ((0, 3, "0-3 h"), (3, 8, "3-8 h"), (8, 16, "8-16 h"), (16, 1e9, "16 h+"))
+
+
+def track_report(db: DatabaseManager, now: Optional[datetime] = None, sport: str = "soccer") -> dict[str, Any]:
+    """Fördröjningsstudie ur prisspåret: för varje spårat steg (Kambi-odds, Pinnacle-sannolikhet) - CLV = Kambis odds x
+    Pinnacles STÄNGNING - 1, uppdelat på timmar före avspark och på 'fördröjning' = Pinnacle har flyttat sig
+    >= 1 pe MOT utfallet sedan förra steget medan Kambis odds inte följt (oförändrade). Stegen på samma linje
+    hänger ihop, så standardfelet är i underkant - tolkas som riktning, inte som bevis."""
+    now = now or datetime.now(timezone.utc)
+    quotes: dict[tuple, list[dict]] = {}
+    for q in db.get_ref_quotes(sport):
+        quotes.setdefault((q["match_id"], q["market"], q["side"], q["line_key"]), []).append(q)
+    steps: dict[tuple, list[dict]] = {}
+    for r in db.get_ref_track(sport):
+        steps.setdefault((r["match_id"], r["market"], r["side"], r["line_key"]), []).append(r)
+    groups: dict[str, list[float]] = {}
+    for k, rs in steps.items():
+        start = parse_utc(rs[0]["start_time"])
+        if start is None or start > now:
+            continue
+        close = _close(quotes.get(k, []), start).get("pinnacle")
+        if close is None:
+            continue
+        for i, r in enumerate(rs):
+            ts = parse_utc(r["ts"])
+            if ts is None:
+                continue
+            hrs = (start - ts).total_seconds() / 3600
+            clv = r["kambi_odds"] * close - 1
+            labels = ["alla", next(f"{lbl}" for lo, hi, lbl in TRACK_HOUR_BUCKETS if lo <= hrs < hi)]
+            if i > 0 and r["pin_fair"] is not None and rs[i - 1]["pin_fair"] is not None:
+                moved = r["pin_fair"] - rs[i - 1]["pin_fair"]
+                kambi_same = abs(r["kambi_odds"] - rs[i - 1]["kambi_odds"]) < 1e-9
+                labels.append("Pinnacle flyttat mot, Kambi kvar" if moved >= 0.01 and kambi_same else
+                              "Pinnacle flyttat mot, Kambi följt" if moved >= 0.01 else
+                              "Pinnacle flyttat ifrån" if moved <= -0.01 else "Pinnacle stilla")
+            else:
+                labels.append("första steget")
+            for lbl in labels:
+                groups.setdefault(lbl, []).append(clv)
+    return {"lines": len(steps), "groups": {g: _summ(v) for g, v in sorted(groups.items(), key=lambda kv: (kv[0] != "alla", kv[0]))}}
 
 
 def summary_line(rep: dict[str, Any]) -> Optional[str]:

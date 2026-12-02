@@ -88,6 +88,12 @@ def parse_csv(text: str, code: str, season: str) -> list[dict]:
             "x_pin": _triple(row, "PSCH", "PSCD", "PSCA"), "x_avg": _triple(row, "AvgCH", "AvgCD", "AvgCA"),
             "ou_pin": _pair(row, "PC>2.5", "PC<2.5"), "ou_avg": _pair(row, "AvgC>2.5", "AvgC<2.5"),
             "ah_line": ah_line, "ah_pin": _pair(row, "PCAHH", "PCAHA"), "ah_avg": _pair(row, "AvgCAHH", "AvgCAHA"),
+            # TIDIGA priser (insamlingstidpunkt före match, oftast 1-3 dygn): Pinnacle, bästa pris och snittpris
+            # över många bolag - underlag för öppning->stängning-studien (scripts/football_open_close.py).
+            "x_pin_open": _triple(row, "PSH", "PSD", "PSA"), "x_max_open": _triple(row, "MaxH", "MaxD", "MaxA"),
+            "x_avg_open": _triple(row, "AvgH", "AvgD", "AvgA"),
+            "ou_pin_open": _pair(row, "P>2.5", "P<2.5"), "ou_max_open": _pair(row, "Max>2.5", "Max<2.5"),
+            "ou_avg_open": _pair(row, "Avg>2.5", "Avg<2.5"),
         })
     return out
 

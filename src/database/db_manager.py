@@ -195,6 +195,23 @@ CREATE TABLE IF NOT EXISTS engine_shadow (
     PRIMARY KEY (match_id, market)
 );
 
+-- Prisspår (fotbollsuppgradering B1/B2, 2026-12-02): Kambis pris och Pinnacles rättvisa sannolikhet för varje
+-- spelbar linje, en rad bara när något av dem ändrats sedan förra raden. Visar HUR LÄNGE Kambi ligger kvar när den
+-- skarpa marknaden flyttat sig (fördröjningen = kanten) och när före avspark den är störst.
+CREATE TABLE IF NOT EXISTS ref_track (
+    match_id TEXT NOT NULL,
+    sport TEXT NOT NULL,
+    market TEXT NOT NULL,
+    side TEXT NOT NULL,
+    line_key INTEGER NOT NULL,
+    ts TEXT NOT NULL,
+    kambi_odds REAL NOT NULL,
+    pin_fair REAL,
+    cons_fair REAL NOT NULL,
+    start_time TEXT,
+    PRIMARY KEY (match_id, market, side, line_key, ts)
+);
+
 -- Generisk key-value-lagring (FAS: "Ta spelet", Telegram-polling) - just nu bara
 -- telegram_last_update_id (Telegrams getUpdates kräver ett offset för att inte bearbeta samma
 -- knapptryck två gånger - se src/notifications/telegram_sender.py:poll_callback_queries).
@@ -803,6 +820,43 @@ class DatabaseManager:
                  -999999 if line is None else round(float(line) * 1000), line, row["odds"], row["fair_prob"],
                  row["value_pct"], int(bool(row.get("is_main", True))), now.isoformat(), row.get("start_time")))
             return cur.rowcount == 1
+
+    def append_ref_track(self, rows: Sequence[Mapping[str, Any]], now: Optional[datetime] = None) -> int:
+        """Lägger till ett prisspår-steg per linje, men bara om Kambi-odds eller Pinnacle-sannolikhet ändrats sedan
+        förra raden (annars växer tabellen med ett oförändrat steg per körning). Före start."""
+        now = now or datetime.now(timezone.utc)
+        n = 0
+        with self.connect() as conn:
+            for r in rows:
+                start = parse_utc(r.get("start_time"))
+                if start is not None and start <= now:
+                    continue
+                line = r.get("line")
+                key = (r["match_id"], r["market"], r["side"], -999999 if line is None else round(float(line) * 1000))
+                last = conn.execute("SELECT kambi_odds, pin_fair FROM ref_track WHERE match_id=? AND market=? AND side=? "
+                                    "AND line_key=? ORDER BY ts DESC LIMIT 1", key).fetchone()
+                pf = r.get("pin_fair")
+                if last is not None and abs(last[0] - r["kambi_odds"]) < 1e-9 and (
+                        (last[1] is None and pf is None) or (last[1] is not None and pf is not None
+                                                             and abs(last[1] - pf) < 5e-4)):
+                    continue
+                conn.execute("INSERT OR IGNORE INTO ref_track (match_id, sport, market, side, line_key, ts, kambi_odds, "
+                             "pin_fair, cons_fair, start_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                             (key[0], r["sport"], key[1], key[2], key[3], now.isoformat(), r["kambi_odds"], pf, r["cons_fair"], r.get("start_time")))
+                n += 1
+        return n
+
+    def get_ref_track(self, sport: Optional[str] = None) -> list[dict[str, Any]]:
+        sql, args = "SELECT * FROM ref_track", []
+        if sport:
+            sql, args = sql + " WHERE sport = ?", [sport]
+        with self.connect() as conn:
+            return [dict(r) for r in conn.execute(sql + " ORDER BY ts", args).fetchall()]
+
+    def prune_ref_track(self, now: Optional[datetime] = None, keep_days: int = 21) -> int:
+        now = now or datetime.now(timezone.utc)
+        with self.connect() as conn:
+            return conn.execute("DELETE FROM ref_track WHERE ts < ?", ((now - timedelta(days=keep_days)).isoformat(),)).rowcount
 
     def get_engine_shadow(self) -> list[dict[str, Any]]:
         with self.connect() as conn:

@@ -1638,6 +1638,8 @@ def main() -> None:
         if os.environ.get("REF_COLLECT") == "1":
             log.info("referenser: %s", collect(db))
         log.info("referensrapport: %s", json.dumps(clv_report(db), ensure_ascii=False))
+        from src.agents.reference_shadow import track_report
+        log.info("fördröjning (fotboll): %s", json.dumps(track_report(db), ensure_ascii=False))
     elif args.mode == "build-site":
         mode_build_site(db, webhook_url=webhook_url, take_secret=os.environ.get("TAKE_SECRET") or None)
     elif args.mode == "daily-summary":
