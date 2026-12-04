@@ -758,7 +758,9 @@ function renderSpel() {
 async function takeBet(btn) {
   btn.disabled = true; btn.textContent = "Tar spelet…";
   try {
-    const resp = await fetch(WEBHOOK_URL, {method: "POST", headers: {"Content-Type": "application/json"},
+    // text/plain = "enkel" CORS-förfrågan utan preflight (Apps Script svarar inte på OPTIONS);
+    // Code.gs läser e.postData.contents och JSON-tolkar själv.
+    const resp = await fetch(WEBHOOK_URL, {method: "POST", headers: {"Content-Type": "text/plain;charset=utf-8"},
       body: JSON.stringify({action: "TAKE_BET", take_secret: TAKE_SECRET, sport, match_id: btn.dataset.m, market: btn.dataset.k, selection: btn.dataset.s})});
     const res = await resp.json();
     btn.textContent = res.ok ? "Tas om hand – bokförs om en stund" : "Kunde inte ta spelet";
