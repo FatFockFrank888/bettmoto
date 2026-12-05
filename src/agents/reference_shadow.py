@@ -111,6 +111,14 @@ def _review_open(db: DatabaseManager, match_id: str, names: dict[str, str], line
                       f"(var {row['edge_pct']:.1f} % vid {row['odds']:.2f})")
         if ln is not None and db.get_setting(miss_key):
             db.set_setting(miss_key, "0")
+        if reason:
+            # Styrkan vid förslaget följer med orsaken: så kan vi mäta om svaga förslag dras tillbaka oftare.
+            try:
+                s0 = (json.loads(row.get("analysis_json") or "{}") or {}).get("strength")
+            except (ValueError, TypeError):
+                s0 = None
+            if s0:
+                reason += f" [styrka vid förslag: {s0}/10]"
         if reason and db.withdraw_suggestion(match_id, row["market"], row["selection"], reason):
             counts["withdrawn"] += 1
             log.warning("Konsensusförslag indraget: %s %s/%s - %s", match_id, row["market"], row["selection"], reason)
@@ -122,7 +130,8 @@ def _review_open(db: DatabaseManager, match_id: str, names: dict[str, str], line
 
 
 def _decision(sport: str, match_id: str, match_name: str, names: dict[str, str], start: Optional[str], ln,
-              p: float, fairs: dict[str, float], weights: dict[str, float], bankroll: float):
+              p: float, fairs: dict[str, float], weights: dict[str, float], bankroll: float,
+              strength: Optional[dict] = None):
     from src.agents.bet_selector import selection_label
     from src.agents.decision_engine import DecisionResult
     value = ln.best_price * p - 1
@@ -139,7 +148,8 @@ def _decision(sport: str, match_id: str, match_name: str, names: dict[str, str],
         analysis={"engine": "konsensus", "sources": {s: round(v, 4) for s, v in fairs.items()},
                   "weights": {s: round(weights.get(s, 0), 3) for s in fairs},
                   "prices": [{"bookmaker": bm, "odds": pr} for bm, pr in ln.prices],
-                  "n_bookmakers": ln.n_bookmakers})
+                  "n_bookmakers": ln.n_bookmakers,
+                  **({"strength": strength["score"], "strength_parts": strength["parts"]} if strength else {})})
 
 
 SOURCE_LABEL = {"pinnacle": "Pinnacle", "draftkings": "DraftKings", "smarkets": "Smarkets"}
@@ -155,6 +165,7 @@ def record_match(db: DatabaseManager, book: RefBook, sport: str, match_id: str, 
     rows: list[dict[str, Any]] = []
     by_key: dict[tuple, dict[str, float]] = {}
     pin_limit: dict[tuple, Optional[float]] = {}
+    open_by_key: dict[tuple, dict[str, Optional[float]]] = {}      # källornas öppningspris (för styrkepoängens rörelse)
     for q in refs:
         if q.market == "x12" and sport != "soccer":
             continue                       # trevägs finns bara i fotboll bland Kambi-linjerna vi läser
@@ -164,6 +175,7 @@ def record_match(db: DatabaseManager, book: RefBook, sport: str, match_id: str, 
                      "line": q.line, "is_main": q.is_main, "odds": q.odds, "fair_prob": q.fair_prob,
                      "src_open_odds": q.open_odds, "src_open_fair": q.open_fair, "limit_amt": q.limit, "start_time": st})
         by_key.setdefault(_key(q.market, q.side, q.line), {})[q.source] = q.fair_prob
+        open_by_key.setdefault(_key(q.market, q.side, q.line), {})[q.source] = q.open_fair
     # Kambi bara för huvudlinjer och linjer som någon referens har (alt-linjerna är ~130 rader per NBA-match).
     for ln in lines:
         if ln.is_main_line or _key(ln.market, ln.side, ln.line) in by_key:
@@ -229,7 +241,11 @@ def record_match(db: DatabaseManager, book: RefBook, sport: str, match_id: str, 
         _review_open(db, match_id, names, lines, fair, by_key, ctx, counts)
     from src.sheets_sync.webhook_sender import suggest_bet
     for value, ln, p, fairs in best.values():
-        d = _decision(sport, match_id, match_name, names, st, ln, p, fairs, weights, ctx.bankroll_sek)
+        k = _key(ln.market, ln.side, ln.line)
+        hours = None if start is None else (start - now).total_seconds() / 3600.0
+        st_info = ce.strength(value, ln.best_price, fairs, pin_limit.get(k), open_by_key.get(k),
+                              [pr for _bm, pr in ln.prices], hours)
+        d = _decision(sport, match_id, match_name, names, st, ln, p, fairs, weights, ctx.bankroll_sek, st_info)
         if suggest_bet(d, db, telegram_token=ctx.telegram_token, telegram_chat_id=ctx.telegram_chat_id,
                        engine="konsensus") == "SUGGESTED":
             counts["suggested"] += 1

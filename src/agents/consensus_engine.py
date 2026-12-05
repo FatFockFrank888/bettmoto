@@ -120,6 +120,76 @@ def eligible(value: float, p: float, is_main: bool, sport: str = "", odds: Optio
     return is_main or ALT_PROB_RANGE[0] <= p <= ALT_PROB_RANGE[1]
 
 
+# STYRKEPOÄNG 1-10 (2026-12-05). Ett hjälpmedel för att värdera förslag - FILTRERAR INGET och rör inte insatsen.
+# Poängen säger hur mycket som talar för spelet (källor, värde, referensens rörelse, prisbild, tid, odds), INTE
+# hur troligt det är att vinna. Vikterna är handsatta tills CLV per poängnivå visar något annat (kalibreras mot
+# engine_shadow/utfall när data finns) - ändra dem då, aldrig på känsla.
+STRENGTH_WEIGHTS = {"sources": 0.30, "edge": 0.25, "move": 0.20, "price": 0.10, "time": 0.10, "odds": 0.05}
+_EDGE_CURVE = ((0.0, 0.10), (0.02, 0.30), (0.03, 0.70), (0.045, 1.0), (0.06, 1.0), (0.08, 0.55), (0.10, 0.30))
+LIQUIDITY_FULL = 3000.0         # Pinnacles insatstak som räknas som full likviditet
+MOVE_FULL = 0.03                # referensens rörelse (sannolikhet) som ger yttersta poäng åt endera hållet
+PRICE_GAP_BAD = 0.08            # bästa Kambi-priset så mycket över övriga bolag = ensamt avvikande pris
+TIME_FULL_H = 8.0
+TIME_MIN_H = 24.0
+
+
+def _interp(x: float, pts: tuple) -> float:
+    if x <= pts[0][0]:
+        return pts[0][1]
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        if x <= x1:
+            return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+    return pts[-1][1]
+
+
+def _clamp(x: float) -> float:
+    return min(max(x, 0.0), 1.0)
+
+
+def strength(value: float, odds: float, fairs: dict[str, float], pin_limit: Optional[float] = None,
+             open_fairs: Optional[dict[str, Optional[float]]] = None,
+             kambi_prices: Optional[list[float]] = None, hours_left: Optional[float] = None) -> dict:
+    """Returnerar {"score": 1-10, "parts": {del: 1-10}}. Saknad uppgift ger neutral delpoäng (0.5), aldrig
+    straff eller bonus - så ett spel inte får höga poäng på något som inte är mätt."""
+    vals = [v for v in fairs.values() if v is not None]
+    n = len(vals)
+    spread = (max(vals) - min(vals)) if n >= 2 else 0.0
+    count_s = 0.40 if n <= 1 else 0.70 if n == 2 else 0.85
+    if n >= 2:
+        count_s += 0.15 * (1.0 - min(spread / AGREE_MAX, 1.0))
+    liq = 0.40 if pin_limit is None else _clamp(pin_limit / LIQUIDITY_FULL)
+    c_sources = 0.75 * count_s + 0.25 * liq
+
+    c_edge = _interp(value, _EDGE_CURVE)
+
+    moves = [fairs[s] - o for s, o in (open_fairs or {}).items() if o is not None and fairs.get(s) is not None]
+    # Referensen har rört sig MOT vårt spel (sannolikheten upp sedan öppning) = bekräftelse; bort = värdet smälter.
+    c_move = 0.5 if not moves else _clamp(0.5 + 0.5 * (sum(moves) / len(moves)) / MOVE_FULL)
+
+    ps = sorted(p for p in (kambi_prices or []) if p and p > 1)
+    if len(ps) < 2:
+        c_price = 0.5
+    else:
+        others = ps[:-1]
+        mid = (others[len(others) // 2] + others[(len(others) - 1) // 2]) / 2
+        gap = ps[-1] / mid - 1
+        c_price = _clamp(1.0 - 0.7 * gap / PRICE_GAP_BAD)
+
+    if hours_left is None:
+        c_time = 0.5
+    elif hours_left <= TIME_FULL_H:
+        c_time = 1.0
+    else:
+        c_time = _clamp(1.0 - 0.6 * (hours_left - TIME_FULL_H) / (TIME_MIN_H - TIME_FULL_H))
+
+    c_odds = _interp(odds, ((1.40, 0.6), (1.60, 1.0), (3.50, 1.0), (6.00, 0.3)))
+
+    parts = {"sources": c_sources, "edge": c_edge, "move": c_move, "price": c_price, "time": c_time, "odds": c_odds}
+    total = sum(STRENGTH_WEIGHTS[k] * v for k, v in parts.items())
+    to10 = lambda c: int(min(max(round(1 + 9 * c), 1), 10))
+    return {"score": to10(total), "parts": {k: to10(v) for k, v in parts.items()}}
+
+
 def _mean_se(xs: list[float]) -> tuple[float, float]:
     n = len(xs)
     m = sum(xs) / n

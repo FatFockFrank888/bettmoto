@@ -78,6 +78,12 @@ def format_suggestion_text(decision: DecisionResult) -> str:
         lines[3] = f"Skarp konsensus {decision.model_prob * 100:.1f} % vs Kambi {decision.no_vig_prob * 100:.1f} %"
         lines[4] = f"Värde {decision.edge_pct:.1f} %  ·  Insats {decision.stake_sek:.0f} kr"
         lines.insert(4, f"Källor: {src}")
+        a = decision.analysis
+        if a.get("strength"):
+            names = (("sources", "källor"), ("edge", "värde"), ("move", "rörelse"), ("price", "pris"),
+                     ("time", "tid"), ("odds", "odds"))
+            parts = a.get("strength_parts") or {}
+            lines.insert(6, f"Styrka {a['strength']}/10 · " + " · ".join(f"{n} {parts[k]}" for k, n in names if k in parts))
     if decision.p_push > 0:
         lines.append(f"Push-risk {decision.p_push * 100:.1f} % (heltalslinje)")
     # Direktlänk till sajtens analysflik för rätt sport (underlaget bakom spelet: serier, faktorer, priser)

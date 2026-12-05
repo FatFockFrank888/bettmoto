@@ -727,7 +727,7 @@ function betCard(b, withButton) {
       <div style="min-width:0">
         <div class="bet-match">${ps.map(avatar).join("")}<span>${esc(b.match)}</span></div>
         <div class="sub">${esc(when(b.start_time))}${b.analysis && b.analysis.context ? " · " + esc(b.analysis.context.tournament) : ""}</div>
-        <div class="mk" style="margin-top:10px">${MARKET[b.market] || b.market}${isCons(b) ? ' · <span title="Kambi betalar bättre än de skarpa källornas konsensus">skarp konsensus</span>' : ""}</div>
+        <div class="mk" style="margin-top:10px">${MARKET[b.market] || b.market}${isCons(b) ? ' · <span title="Kambi betalar bättre än de skarpa källornas konsensus">skarp konsensus</span>' : ""}${strengthBadge(b)}</div>
         <div class="bet-sel">${esc(shortSel(b))}</div>
       </div>
       <span class="badge b-${b.status}">${STATUS[b.status] || b.status}</span>
@@ -745,7 +745,9 @@ function betCard(b, withButton) {
 }
 
 function renderSpel() {
-  const sugg = data.bets.filter(b => b.status === "SUGGESTED");
+  // Starkast först (stabil sortering: lika styrka behåller ordningen, förslag utan poäng hamnar sist).
+  const sugg = data.bets.filter(b => b.status === "SUGGESTED")
+    .sort((a, b) => ((b.analysis || {}).strength || 0) - ((a.analysis || {}).strength || 0));
   const open = data.bets.filter(b => b.status === "PENDING");
   document.getElementById("n-sugg").textContent = sugg.length || "";
   document.getElementById("n-open").textContent = open.length || "";
@@ -796,6 +798,14 @@ function seriesChart(s, u) {
 
 // Konsensusmotorns förslag: sannolikheten kommer från skarpa källor (Pinnacle m.fl.), inte en egen modell.
 function isCons(b) { return ((b.analysis || {}).engine) === "konsensus"; }
+const STR_NAMES = {sources: "källor", edge: "värde", move: "rörelse", price: "pris", time: "tid", odds: "odds"};
+// Styrka 1-10 (hjälpmedel, filtrerar inget): hur mycket som talar för spelet, inte chansen att vinna.
+function strengthBadge(b) {
+  const a = b.analysis || {};
+  if (!a.strength) return "";
+  const t = Object.entries(a.strength_parts || {}).map(([k, v]) => `${STR_NAMES[k] || k} ${v}`).join(" · ");
+  return ` · <span class="num" title="${esc(t)} – styrkan är ett stöd för din värdering, inte en vinstchans">styrka ${a.strength}/10</span>`;
+}
 
 function analysisCard(b) {
   const a = b.analysis || {}, ps = parts(b), u = a.unit || unit();
