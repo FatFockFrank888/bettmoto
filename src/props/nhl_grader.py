@@ -62,7 +62,7 @@ def grade_nhl_props(db: DatabaseManager, now: Optional[datetime] = None,
     bets = [r for r in db.get_matches_by_status("PENDING") + db.get_matches_by_status("SHADOW")
             if r.get("sport") == SPORT and started(r)]
     untaken = [r for r in db.get_untaken_to_grade() if r.get("sport") == SPORT and started(r)]
-    snaps = [r for r in db.get_line_snapshots(status="OPEN", sport=SPORT) if started(r)]
+    snaps = [r for sp in (SPORT, SPORT + "_dk") for r in db.get_line_snapshots(status="OPEN", sport=sp) if started(r)]   # _dk = DraftKings mot Kambi
     if not (bets or untaken or snaps):
         return counts
     days, games = db.nhl_player_days(), db.nhl_game_ids()

@@ -26,3 +26,10 @@ def _offline_references(monkeypatch):
     from src.data_fetchers import references
     monkeypatch.setattr(references, "paced_json", lambda *a, **k: None)
     monkeypatch.delenv("PINNACLE_GUEST_KEY", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _offline_dk_props(monkeypatch):
+    """DraftKings-props (ESPN core-API) nås aldrig från testerna."""
+    from src.data_fetchers import dk_props
+    monkeypatch.setattr(dk_props, "http_get_json", lambda *a, **k: None)

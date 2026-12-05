@@ -129,8 +129,27 @@ def _mean_se(xs: list[float]) -> tuple[float, float]:
     return m, sd / math.sqrt(n)
 
 
-def gate_transition(clvs: list[float], was_live: bool) -> tuple[bool, str]:
-    """clvs i tidsordning (äldst först). Returnerar (live, skäl)."""
+PROPS_OUTCOME_MIN_N = 150
+PROPS_OUTCOME_T = 2.0
+
+
+def outcome_gate(edges: list[float]) -> tuple[bool, str]:
+    """Props (2026-12-05): CLV mot en stängning från SAMMA källa som beslutet kan bli positiv bara av att källan är
+    sen - därför krävs även att referensens sannolikheter förutsäger de faktiska utfallen bättre än Kambis.
+    `edges` = Kambis log-loss minus referensens, per rättad linje (positivt = referensen bättre)."""
+    n = len(edges)
+    if n < PROPS_OUTCOME_MIN_N:
+        return False, f"utfallsbevis {n}/{PROPS_OUTCOME_MIN_N} rättade linjer"
+    m, se = _mean_se(edges)
+    if se > 0 and m / se >= PROPS_OUTCOME_T:
+        return True, f"utfall: referensen bättre än Kambi med {m:+.4f} ± {se:.4f} log-loss på {n} linjer"
+    return False, f"utfall: {m:+.4f} ± {se:.4f} på {n} linjer (kräver {PROPS_OUTCOME_T:g} SE)"
+
+
+def gate_transition(clvs: list[float], was_live: bool, outcome: Optional[tuple[bool, str]] = None
+                    ) -> tuple[bool, str]:
+    """clvs i tidsordning (äldst först). Returnerar (live, skäl). `outcome` (bara props) = resultatet av
+    outcome_gate: utan det släpps ingen props-marknad. Stängning sker enbart på CLV (som övriga marknader)."""
     if was_live:
         recent = clvs[-GATE_OFF_WINDOW:]
         if recent and sum(recent) / len(recent) < 0:
@@ -139,5 +158,8 @@ def gate_transition(clvs: list[float], was_live: bool) -> tuple[bool, str]:
     if len(clvs) >= GATE_MIN_N:
         m, se = _mean_se(clvs)
         if se > 0 and m / se >= GATE_T:
-            return True, f"snitt-CLV {100 * m:+.2f} % ± {100 * se:.2f} på {len(clvs)} skuggspel"
+            if outcome is not None and not outcome[0]:
+                return False, ""
+            why = f"snitt-CLV {100 * m:+.2f} % ± {100 * se:.2f} på {len(clvs)} skuggspel"
+            return True, why + (f"; {outcome[1]}" if outcome else "")
     return False, ""

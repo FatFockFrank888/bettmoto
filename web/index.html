@@ -962,8 +962,8 @@ function consHtml(C) {
     <td class="r num ${c.avg_pct > 0 ? "pos" : c.avg_pct < 0 ? "neg" : ""}">${c.avg_pct == null ? "–" : (c.avg_pct > 0 ? "+" : "") + c.avg_pct.toFixed(2) + " %"}${c.se_pct != null ? ` <span class="sub">± ${c.se_pct.toFixed(2)}</span>` : ""}</td>
     <td>${c.live ? '<b class="pos">Släppt</b>' : `Skugga (${Math.min(c.n, c.need_n)}/${c.need_n})`}</td></tr>`).join("");
   return `<div class="card" style="margin-top:14px"><h3 style="margin:0 0 6px">Konsensusmotorn</h3>
-    <div class="note" style="margin:0 0 10px">Spel där Kambi betalar bättre än de skarpa källornas pris (Pinnacle m.fl.). En marknad släpps för riktiga förslag när ${C[0].need_n} skuggbeslut slår Pinnacles stängning med minst ${C[0].need_t} standardfel (CLV = vårt odds × stängningens sannolikhet − 1). Högre CLV är bättre.</div>
-    <table class="tbl"><tr><th>Marknad</th><th class="r">Beslut</th><th class="r">CLV mot Pinnacle</th><th>Läge</th></tr>${rows}</table></div>`;
+    <div class="note" style="margin:0 0 10px">Spel där Kambi betalar bättre än de skarpa källornas pris (Pinnacle m.fl.). En marknad släpps för riktiga förslag när ${C[0].need_n} skuggbeslut slår Pinnacles stängning med minst ${C[0].need_t} standardfel (CLV = vårt odds × stängningens sannolikhet − 1). Högre CLV är bättre.${data.dk_vs_market ? " För props är referensen DraftKings (Pinnacle har få props), och marknaden släpps först när DraftKings dessutom förutsäger de faktiska utfallen bättre än Kambi (tabellen nedan)." : ""}</div>
+    <table class="tbl"><tr><th>Marknad</th><th class="r">Beslut</th><th class="r">CLV mot skarp stängning</th><th>Läge</th></tr>${rows}</table></div>`;
 }
 
 function engineShadowHtml(R) {
@@ -977,6 +977,19 @@ function engineShadowHtml(R) {
   return `<div class="card mt"><h2 class="sec">Konsensusmotorns skuggbeslut <span class="n">${R.length}</span></h2>
     <div class="note" style="margin:0 0 10px">Beslut motorn hade fattat om marknaden varit släppt: Kambis odds mot de skarpa källornas rättvisa sannolikhet. CLV = odds × Pinnacles stängning − 1 (fylls i efter avspark). Inga pengar, ingen bokföring.</div>
     <div class="tablewrap"><table><tr><th>Match</th><th>Marknad</th><th>Spelval</th><th class="r">Odds</th><th class="r">Rättvis</th><th class="r">Värde</th><th class="r">CLV</th></tr>${rows}</table></div></div>`;
+}
+
+// Props: DraftKings mot Kambi på rättade linjer = det oberoende beviset bakom grinden (återanvänder mvmHtml).
+function dkHtml(M) {
+  if (!M || !M.total || !M.total.n) {
+    return `<div class="card mt"><h2 class="sec">DraftKings mot Kambi</h2><div class="sub">Varje props-linje där DraftKings har samma linje
+      sparas och rättas mot facit. Jämförelsen visas när de första matcherna är avgjorda. Marknaden släpps först när DraftKings
+      slår Kambi med minst 2 standardfel på minst 150 linjer.</div></div>`;
+  }
+  return mvmHtml(M).replace("Modell mot marknad", "DraftKings mot Kambi (utfallsbevis)")
+    .replace("Log-loss modell", "Log-loss DraftKings").replace("Log-loss marknad", "Log-loss Kambi")
+    .replace("Fördel modell", "Fördel DraftKings").replace(/Modellen bättre/g, "DraftKings bättre")
+    .replace(/Marknaden bättre/g, "Kambi bättre").replace(/<details[\s\S]*<\/details>/, "");
 }
 
 function mvmHtml(M) {
@@ -1022,6 +1035,7 @@ function render() {
   document.getElementById("modell").innerHTML = splitHtml(data.suggestions)
     + ledgerHtml(data.recommended_ledger || {total: {}, by_market: {}, curve: [], calibration: []}, data.recommended || [], false, true)
     + consHtml(data.consensus || [])
+    + (data.dk_vs_market ? dkHtml(data.dk_vs_market) : "")
     + mvmHtml(data.model_vs_market);
   document.getElementById("skugga").innerHTML = ledgerHtml(data.shadow_ledger, data.shadow || [], true)
     + engineShadowHtml(data.engine_shadow || []);

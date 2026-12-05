@@ -39,6 +39,7 @@ SOURCE_DISAGREE = 0.06     # källor längre isär (sannolikhet) = datafel
 CLOSE_FRESH_MIN = 90
 VALUE_BUCKETS = ((0.01, 0.02), (0.02, 0.04), (0.04, 0.07), (0.07, 0.15))
 REF_SPORTS = ("nba", "nhl", "tennis", "soccer")
+PROPS_SPORTS = ("props", "nhlprops")     # DraftKings-props (props_reference.py)
 TRACK_SPORTS = ("soccer",)       # prisspår (ref_track) - fotbollsuppgraderingen B1/B2
 SOCCER_HOURS = 24.0
 SOCCER_MAX_EVENTS = 150        # Kambi-anrop: 2 per match (Paf + Svenska Spel)
@@ -270,10 +271,30 @@ def gate_clvs(db: DatabaseManager, now: datetime) -> dict[str, list[tuple[str, f
         start = parse_utc(c["start_time"])
         if start is None or start > now:
             continue
-        close = _close(quotes.get((c["match_id"], c["market"], c["side"], c["line_key"]), []), start).get("pinnacle")
+        closes = _close(quotes.get((c["match_id"], c["market"], c["side"], c["line_key"]), []), start)
+        # Props: Pinnacle har få props - DraftKings är referensen (kompletteras av utfallsbeviset, outcome_evidence).
+        close = closes.get("pinnacle") or (closes.get("draftkings") if c["sport"] in PROPS_SPORTS else None)
         if close is not None:
             out.setdefault(f"{c['sport']}:{c['market']}", []).append((c["start_time"], c["odds"] * close - 1))
     return {k: sorted(v) for k, v in out.items()}
+
+
+def outcome_evidence(db: DatabaseManager, key: str) -> Optional[tuple[bool, str]]:
+    """Bara props ('props:pts', 'nhlprops:sog'): referensens mot Kambis log-loss på rättade linjer
+    (line_snapshots sport '<props>_dk'). None för övriga marknader (de styrs av CLV mot Pinnacle)."""
+    import math
+    sport, _, market = key.partition(":")
+    if sport not in PROPS_SPORTS:
+        return None
+    rows = [r for r in db.get_line_snapshots(sport=f"{sport}_dk")
+            if r["market"] == f"prop_{market}" and r["status"] in ("WON", "LOST")]
+    clip = lambda p: min(max(p, 1e-6), 1 - 1e-6)
+    edges = []
+    for r in rows:
+        won = r["status"] == "WON"
+        pk, pm = clip(r["no_vig_prob"]), clip(r["model_prob"])
+        edges.append(-math.log(pk if won else 1 - pk) + math.log(pm if won else 1 - pm))
+    return ce.outcome_gate(edges)
 
 
 def update_gates(db: DatabaseManager, now: datetime, telegram_token: Optional[str] = None,
@@ -290,14 +311,15 @@ def update_gates(db: DatabaseManager, now: datetime, telegram_token: Optional[st
         hist = clvs.get(key, [])
         if key not in prev and key in closed:
             hist = [h for h in hist if h[0] > closed[key]]
-        on, why = ce.gate_transition([x for _t, x in hist], key in prev)
+        on, why = ce.gate_transition([x for _t, x in hist], key in prev, outcome_evidence(db, key))
         if on:
             live.add(key)
             closed.pop(key, None)
         elif key in prev:
             closed[key] = now.isoformat()
         if on != (key in prev):
-            messages.append(f"✅ Konsensusmotorn: {key} SLÄPPT för riktiga förslag – {why}" if on
+            note = " (props: förslagsflödet är inte byggt än - inga spel läggs automatiskt)" if key.split(":")[0] in PROPS_SPORTS else ""
+            messages.append(f"✅ Konsensusmotorn: {key} SLÄPPT för riktiga förslag{note} – {why}" if on
                             else f"⛔ Konsensusmotorn: {key} STÄNGD (tillbaka till skugga) – {why}")
     db.set_setting("consensus_live", json.dumps(sorted(live)))
     db.set_setting("consensus_closed", json.dumps(closed))

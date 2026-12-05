@@ -1317,6 +1317,8 @@ def mode_live_nhl_props(
                 lines=lines, rosters={"home": roster_cache[h_abbr], "away": roster_cache[a_abbr]},
                 injuries={"home": inj_by_team.get(normalize_name(home["name"]), []),
                           "away": inj_by_team.get(normalize_name(away["name"]), [])})
+            _record_dk_props(db, "nhlprops", match, lines, [home["id"], away["id"]], now, counts,
+                             lambda n, g=game, gid=gid: (lambda h: f"{g.espn_id}:{h[1]}:{gid}" if h else None)(npp.match_player(n, g.rosters)))
             decisions, snapshots, reasons, gc = npp.evaluate_game(game, hist, team_games, ctx, bankroll_sek)
             counts["games"] += 1
             for k in ("lines", "evaluated", "unmatched_player"):
@@ -1475,6 +1477,8 @@ def mode_live_props(
             if not rosters["home"] or not rosters["away"]:
                 continue
             abbr = {"home": resolve_nba_team(home["name"]), "away": resolve_nba_team(away["name"])}
+            _record_dk_props(db, "props", match, lines, [home["id"], away["id"]], now, counts,
+                             lambda n, m=match, r=rosters: (lambda h: f"{m.event_id}:{h[1]}" if h else None)(pp.match_player(n, r)))
             injuries = {s: list(injuries_by_team.get(abbr[s], [])) for s in ("home", "away")}
             if news and abbr["home"] and abbr["away"]:
                 merged, _flags = apply_news(injuries_by_team, news,
@@ -1530,6 +1534,19 @@ def mode_live_props(
             log.exception("live (props): oväntat fel för %s - hoppar över matchen.", match.name)
             counts["errors"] += 1
     return counts
+
+
+def _record_dk_props(db: DatabaseManager, sport: str, match, lines: list, team_ids: list, now: datetime,
+                     counts: dict, resolve_mid) -> None:
+    """Konsensusmotorn på props (src/agents/props_reference.py): Kambis props mot DraftKings, bara skuggläge och
+    bevis. Ett fel här får aldrig stoppa props-analysen."""
+    try:
+        from src.agents import props_reference as pr
+        c = pr.record_game(db, sport, match.event_id, match.start_time, lines, team_ids, resolve_mid, now)
+        for k in ("paired", "other_line", "decisions", "dk_props"):
+            counts[f"dk_{k}"] = counts.get(f"dk_{k}", 0) + c[k]
+    except Exception:
+        log.exception("DraftKings-props (%s %s): kunde inte läsas - props-analysen fortsätter.", sport, match.event_id)
 
 
 def _record_health(db: DatabaseManager, nba_counts: dict, tennis_counts: dict,

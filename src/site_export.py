@@ -275,6 +275,10 @@ def _sport_payload(db: DatabaseManager, sport: str, live_scores: list[ef.LiveSco
         "recommended": [{**_bet_to_json(r), "category": r["category"]} for r in sorted(
             as_settled_rows(rows), key=lambda r: (r.get("start_time") or "", r["created_at"]), reverse=True)[:300]],
         "consensus": _consensus_status(db, sport, now),
+        # Props: DraftKings mot Kambi på rättade linjer (samma uträkning som modell mot marknad) - det
+        # oberoende beviset bakom grinden. 'model' = DraftKings, 'market' = Kambi.
+        "dk_vs_market": (model_vs_market(db.get_line_snapshots(sport=f"{sport}_dk"))
+                         if sport in _PROPS_CONS else None),
         "engine_shadow": _engine_shadow_rows(db, sport, now),
         "suggestions": {cat or "all": ledger(as_settled_rows(rows, cat))["total"]
                         for cat in (None, "taken", "untaken", "withdrawn")}
@@ -303,7 +307,10 @@ def _engine_shadow_rows(db: DatabaseManager, sport: str, now: datetime, limit: i
             k = (r["match_id"], r["market"], r["side"], r["line_key"])
             name = names.get(r["match_id"]) or r["match_id"]
             home, _, away = name.partition(" – ")
-            if r["market"] == "totals":
+            if sport in _PROPS_CONS:
+                from src.props.kambi_props import MARKET_LABELS_SV
+                pick = f"{'Över' if r['side'] == 'over' else 'Under'} {r['line']:g} {MARKET_LABELS_SV.get(r['market'], r['market']).lower()}"
+            elif r["market"] == "totals":
                 pick = f"{'Över' if r['side'] == 'over' else 'Under'} {r['line']:g}"
             elif r["side"] == "draw":
                 pick = "Oavgjort"
@@ -313,7 +320,8 @@ def _engine_shadow_rows(db: DatabaseManager, sport: str, now: datetime, limit: i
             start = parse_utc(r.get("start_time"))
             clv = None
             if start is not None and start <= now:
-                close = _close(quotes.get(k, []), start).get("pinnacle")
+                closes = _close(quotes.get(k, []), start)
+                close = closes.get("pinnacle") or (closes.get("draftkings") if sport in _PROPS_CONS else None)
                 if close is not None:
                     clv = round(100 * (r["odds"] * close - 1), 2)
             c = cands.get(k) or {}
@@ -327,7 +335,9 @@ def _engine_shadow_rows(db: DatabaseManager, sport: str, now: datetime, limit: i
         return []
 
 
-_CONS_SPORT = {"nba": "nba", "nhl": "nhl", "tennis": "tennis", "soccer": "soccer"}
+_CONS_SPORT = {"nba": "nba", "nhl": "nhl", "tennis": "tennis", "soccer": "soccer", "props": "props", "nhlprops": "nhlprops"}
+_PROPS_CONS = ("props", "nhlprops")     # referens = DraftKings (src/agents/props_reference.py)
+_PROPS_MARKETS = {"props": ("pts", "reb", "ast", "fg3m", "pr", "pa", "ra", "pra"), "nhlprops": ("sog", "ppp")}
 
 
 def _consensus_status(db: DatabaseManager, sport: str, now: datetime) -> list[dict[str, Any]]:
@@ -340,7 +350,8 @@ def _consensus_status(db: DatabaseManager, sport: str, now: datetime) -> list[di
         from src.agents.reference_shadow import gate_clvs
         live = set(json.loads(db.get_setting("consensus_live") or "[]"))
         out = []
-        markets = ("x12", "spreads", "totals") if sport == "soccer" else ("h2h", "spreads", "totals")
+        markets = (("x12", "spreads", "totals") if sport == "soccer" else _PROPS_MARKETS.get(sport)
+                   or ("h2h", "spreads", "totals"))
         clvs = gate_clvs(db, now)
         for m in markets:
             xs = [x for _t, x in clvs.get(f"{sport}:{m}", [])]

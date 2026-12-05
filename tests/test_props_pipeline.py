@@ -274,3 +274,14 @@ def test_untaken_props_suggestion_is_graded_hypothetically(tmp_path):
     assert counts["graded_untaken"] == 1 and counts["graded"] == 0
     assert (row["status"], row["hypo_status"], row["profit_sek"]) == ("EXPIRED", "WON", None)
     assert row["hypo_profit_sek"] == round(row["stake_sek"] * 0.9, 2)
+
+
+def test_grade_props_also_grades_draftkings_snapshots(tmp_path):
+    """'props_dk'-rader (DraftKings mot Kambi, src/agents/props_reference.py) rättas av samma rättare."""
+    db = DatabaseManager(tmp_path / "dk.db")
+    _ds, snaps, *_ = pp.evaluate_game(_game([_line()]), lambda h, c: FakeProj(0.56), _history, 100000, NOW)
+    dk = [{**snaps[0], "sport": "props_dk", "selection": snaps[0]["selection"] + " [DK]"}]
+    db.upsert_line_snapshots(snaps + dk, now=NOW)
+    counts = grade_props(db, now=START + timedelta(hours=3), fetch=lambda url: _box(["34", "24", "5", "6", "3-7"]))
+    assert counts["graded_snapshots"] == 2
+    assert db.get_line_snapshots(sport="props_dk")[0]["status"] == "WON"

@@ -94,7 +94,7 @@ def grade_props(db: DatabaseManager, now: Optional[datetime] = None, fetch: Fetc
     started = lambda r: (st := parse_utc(r.get("start_time"))) is not None and now - LOOKBACK <= st <= now
     bets = [r for r in db.get_matches_by_status("PENDING") + db.get_matches_by_status("SHADOW")
             if r.get("sport") == "props" and started(r)]
-    snaps = [r for r in db.get_line_snapshots(status="OPEN", sport="props") if started(r)]
+    snaps = [r for sp in ("props", "props_dk") for r in db.get_line_snapshots(status="OPEN", sport=sp) if started(r)]   # _dk = DraftKings mot Kambi
     untaken = [r for r in db.get_untaken_to_grade() if r.get("sport") == "props" and started(r)]
     counts["graded_untaken"] = 0
     boxes: dict[str, Optional[dict]] = {}

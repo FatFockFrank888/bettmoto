@@ -598,6 +598,28 @@ master-specen om du vill återaktivera en LLM-baserad Agent 1/3 mot en känd lö
   "Pinnacle flyttat mot, Kambi kvar / följt / ifrån / stilla" - mäter fördröjningen live. Skuggläge, ingen beslutsändring än.
   Nästa (B3-B5): källtäckning (Smarkets-429, Polymarket), tätare fotbollsskanning, släpp av 1X2 när n >= 50.
 
+## 32. KONSENSUSMOTORN PÅ PROPS: KAMBI MOT DRAFTKINGS (2026-12-05, skuggläge)
+- **Referens = DraftKings via ESPN:s core-API** (`src/data_fetchers/dk_props.py`, gratis, ingen nyckel):
+  `.../sports/{sport}/leagues/{liga}/events/{id}/competitions/{id}/odds/100/propBets`, 25 rader/sida (alla sidor
+  hämtas parallellt). Bara tvåsidiga "Total <statistik>"-marknader (exakt 2 rader per spelare/typ, FÖRSTA raden
+  = över - verifierat mot Kambi: 1.8 pe snittavvikelse, omvänt 7.1); "X+"-stegar m.fl. läses inte. NBA: pts/reb/
+  ast/fg3m/pr/pa/ra/pra. NHL: bara skott på mål (DraftKings har INGEN powerplay-poängsmarknad -> NHL-PP-props
+  saknar referens). Pinnacle har få props och läggs till som andra källa först när de visats ha linjerna.
+- Verifierat live 2026-12-05: NBA 93 Kambi-linjer -> 61 på exakt samma linje hos DraftKings (32 annan linje,
+  jämförs aldrig), NHL skott 33 av 38. ESPN:s `lastUpdated` är opålitlig (ibland senare än klockan).
+- `src/agents/props_reference.py:record_game` (anropas från `main._record_dk_props` i båda props-looparna):
+  ref_quotes (kambi + draftkings, sport 'props'/'nhlprops'), ref_candidates + engine_shadow (värde 2-15 %, en per
+  spelare och marknad) och line_snapshots med sport '<props>_dk' (DraftKings sannolikhet mot Kambis, selection
+  slutar på " [DK]"), som de vanliga props-rättarna rättar mot FAKTISKT utfall. Match-id som props-pipelinerna.
+- **Grinden för props är strängare än för sidor** (`consensus_engine.gate_transition(..., outcome)`): utöver
+  CLV (n >= 50, t >= 2, stängning = Pinnacle annars DraftKings) krävs `outcome_gate`: DraftKings måste
+  förutsäga de rättade utfallen bättre än Kambi, >= 150 linjer och >= 2 SE (log-loss). Skäl: CLV mot en
+  stängning från SAMMA källa som beslutet kan bli positiv bara av att källan är sen - utfallen kan inte det.
+  Stängning av en släppt marknad styrs av CLV som övriga. Sajten: "DraftKings mot Kambi (utfallsbevis)".
+- **Inga riktiga props-förslag byggda än**: en släppt props-marknad (`consensus_live`) ändrar inget förrän
+  förslagsflödet för props ur DraftKings-sannolikheten byggs (analysfält, indragning, quota). Byggs när första
+  marknaden släppts - bevis före pengar. Props-modellen (avsnitt 20) körs oförändrad bredvid som skugga.
+
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
 - Arbeta fas för fas och stanna efter varje fas för klartecken.
