@@ -33,16 +33,16 @@ Kod och workflows hänvisar till "CLAUDE.md avsnitt N" - numren gäller fortfara
 |---|---|
 | ändra risk, insats, devig, agentroller, kod-/tidsstandard | [grundregler.md](docs/reference/grundregler.md) |
 | röra GitHub Actions, Sheets/Apps Script, appen, hälsolarm, schema | [drift.md](docs/reference/drift.md) |
-| Kambi-bolag/devig, "Ta spelet", indragning, bokföring/ledger | [odds-och-forslag.md](docs/reference/odds-och-forslag.md) |
+| Kambi-bolag/devig, "Ta spelet", Telegram (polling/webhook, Apps Script-relä), indragning, bokföring/ledger | [odds-och-forslag.md](docs/reference/odds-och-forslag.md) |
 | alla marknader/alt-linjer (`find_lines`), modell mot marknad, matchvy, besked | [marknader.md](docs/reference/marknader.md) |
-| NBA-modell, skador, totaler, @UnderdogNBA | [nba.md](docs/reference/nba.md) |
+| NBA-modell, skador, totaler (`NBA_TOTALS_LIVE`), @UnderdogNBA | [nba.md](docs/reference/nba.md) |
 | tennismodell, underlag, Pinnacle-backtest | [tennis.md](docs/reference/tennis.md) |
-| props (NBA, NHL, DraftKings-referens) | [props.md](docs/reference/props.md) |
+| props (NBA, NHL, DraftKings-referens), props-grind (`outcome_gate`), insatstak 1 % | [props.md](docs/reference/props.md) |
 | NHL sidor/totaler | [nhl.md](docs/reference/nhl.md) |
-| fotboll | [fotboll.md](docs/reference/fotboll.md) |
-| konsensusmotorn, referenskällor, släpp/stäng | [konsensusmotor.md](docs/reference/konsensusmotor.md) |
+| fotboll (studien: modell mot stängning, prisfördröjning) | [fotboll.md](docs/reference/fotboll.md) |
+| konsensusmotorn, referenskällor, släpp/stäng per marknad (CLV; för props även utfallsbevis, se `props.md`) | [konsensusmotor.md](docs/reference/konsensusmotor.md) |
 
-Ny kunskap: skriv i rätt referensfil under nästa lediga avsnittsnummer (33, 34 ...), inte här.
+Ny kunskap: skriv i rätt referensfil under nästa lediga avsnittsnummer (33, 34 ...), inte här. Rör det flera områden: skriv i filen för det primära området och lägg en hänvisning i den andra.
 
 ## Arbetssätt
 - **Opus 5.5 får användas vid behov** i detta projekt (åsidosätter den globala regeln "inga Opus-subagenter"): tunga matematiska modeller (O'Malley Markov-kedja, NBA-modellen, Kelly/devigging), komplex arkitektur eller buggar som misslyckas två gånger i Sonnet.
