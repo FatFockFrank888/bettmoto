@@ -192,6 +192,8 @@ CREATE TABLE IF NOT EXISTS engine_shadow (
     is_main INTEGER NOT NULL DEFAULT 1,
     first_at TEXT NOT NULL,
     start_time TEXT,
+    strength INTEGER,
+    strength_parts TEXT,
     PRIMARY KEY (match_id, market)
 );
 
@@ -382,6 +384,10 @@ class DatabaseManager:
                                   ("sample_pace", "REAL"), ("sample_ortg", "REAL")):
                 if col not in existing_reg:
                     conn.execute(f"ALTER TABLE nba_regression ADD COLUMN {col} {sql_type}")
+            existing_es = {row[1] for row in conn.execute("PRAGMA table_info(engine_shadow)")}
+            for col, sql_type in (("strength", "INTEGER"), ("strength_parts", "TEXT")):
+                if col not in existing_es:
+                    conn.execute(f"ALTER TABLE engine_shadow ADD COLUMN {col} {sql_type}")
             existing_am = {row[1] for row in conn.execute("PRAGMA table_info(analyzed_matches)")}
             for col, sql_type in _ANALYZED_MATCHES_MIGRATIONS:
                 if col not in existing_am:
@@ -815,10 +821,12 @@ class DatabaseManager:
         with self.connect() as conn:
             cur = conn.execute(
                 "INSERT OR IGNORE INTO engine_shadow (match_id, sport, market, side, line_key, line, odds, fair_prob, "
-                "value_pct, is_main, first_at, start_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "value_pct, is_main, first_at, start_time, strength, strength_parts) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (row["match_id"], row["sport"], row["market"], row["side"],
                  -999999 if line is None else round(float(line) * 1000), line, row["odds"], row["fair_prob"],
-                 row["value_pct"], int(bool(row.get("is_main", True))), now.isoformat(), row.get("start_time")))
+                 row["value_pct"], int(bool(row.get("is_main", True))), now.isoformat(), row.get("start_time"),
+                 row.get("strength"), json.dumps(row["strength_parts"]) if row.get("strength_parts") else None))
             return cur.rowcount == 1
 
     def append_ref_track(self, rows: Sequence[Mapping[str, Any]], now: Optional[datetime] = None) -> int:

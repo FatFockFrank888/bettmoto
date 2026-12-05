@@ -965,12 +965,32 @@ function splitHtml(S) {
     </table></div></div><div class="mt"></div>`;
 }
 
+// Framstegsrad mot släpp: väntande beslut, tempo och grov prognos (bygger på tempot, säger inget om CLV).
+function paceTxt(c) {
+  if (c.per_day == null) return `<div class="sub">inga beslut ännu</div>`;
+  const eta = c.eta_days == null ? "okänt" : c.eta_days === 0 ? "antalet nås när väntande beslut stängt" : `ca ${Math.ceil(c.eta_days)} dygn`;
+  return `<div class="sub">${c.pending || 0} väntar på stängning · ${c.per_day}/dygn · till ${c.need_n} beslut: ${eta}${c.t != null ? ` · t ${c.t} av ${c.need_t}` : ""}</div>`;
+}
+
+// Trattmätning: var matcher och linjer försvinner på vägen mot ett motorbeslut (senaste referensrundan).
+function funnelHtml(F) {
+  if (!F || F.upcoming == null) return "";
+  const rows = [["Kommande matcher (kalender/Kambi)", F.upcoming], ["Kambi-matcher i sporten", F.kambi_matches],
+    ...(F.ref_events != null ? [["…varav med skarp referens", F.ref_events]] : []),
+    ["Matcher med Kambi-linjer", F.kambi_lines || 0], ["…varav med referens funnen", F.ref_match || 0],
+    ["Linjer med referens", F.with_ref || 0], ["…varav med godkänd konsensus", F.fair_ok || 0],
+    ["…varav värde 1–15 % (kandidat)", F.candidates || 0], ["Motorbeslut (spelbara, 2 %+)", F.decisions || 0]];
+  return `<div class="card" style="margin-top:14px"><h3 style="margin:0 0 6px">Var försvinner volymen?</h3>
+    <div class="note" style="margin:0 0 10px">Senaste referensrundan (${esc(new Date(F.at).toLocaleString("sv-SE", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}))}). Matcher först, sedan linjer, sist marknader. Ett stort tapp mellan två rader visar var täckningen eller villkoren begränsar.</div>
+    <table class="tbl">${rows.map(r => `<tr><td>${r[0]}</td><td class="r num">${r[1] ?? "–"}</td></tr>`).join("")}</table></div>`;
+}
+
 // Konsensusmotorn: läge per marknad (skuggbeslut mot Pinnacles stängning, släppt/skugga).
 function consHtml(C) {
   if (!C.length) return "";
   const rows = C.map(c => `<tr><td>${MARKET[c.market] || c.market}</td><td class="r num">${c.n}</td>
     <td class="r num ${c.avg_pct > 0 ? "pos" : c.avg_pct < 0 ? "neg" : ""}">${c.avg_pct == null ? "–" : (c.avg_pct > 0 ? "+" : "") + c.avg_pct.toFixed(2) + " %"}${c.se_pct != null ? ` <span class="sub">± ${c.se_pct.toFixed(2)}</span>` : ""}</td>
-    <td>${c.live ? '<b class="pos">Släppt</b>' : `Skugga (${Math.min(c.n, c.need_n)}/${c.need_n})`}</td></tr>`).join("");
+    <td>${c.live ? '<b class="pos">Släppt</b>' : `Skugga (${Math.min(c.n, c.need_n)}/${c.need_n})${paceTxt(c)}`}</td></tr>`).join("");
   return `<div class="card" style="margin-top:14px"><h3 style="margin:0 0 6px">Konsensusmotorn</h3>
     <div class="note" style="margin:0 0 10px">Spel där Kambi betalar bättre än de skarpa källornas pris (Pinnacle m.fl.). En marknad släpps för riktiga förslag när ${C[0].need_n} skuggbeslut slår Pinnacles stängning med minst ${C[0].need_t} standardfel (CLV = vårt odds × stängningens sannolikhet − 1). Högre CLV är bättre.${data.dk_vs_market ? " För props är referensen DraftKings (Pinnacle har få props), och marknaden släpps först när DraftKings dessutom förutsäger de faktiska utfallen bättre än Kambi (tabellen nedan)." : ""}</div>
     <table class="tbl"><tr><th>Marknad</th><th class="r">Beslut</th><th class="r">CLV mot skarp stängning</th><th>Läge</th></tr>${rows}</table></div>`;
@@ -983,10 +1003,11 @@ function engineShadowHtml(R) {
     <td>${esc(MARKET[r.market] || r.market)}</td><td><b>${esc(r.selection)}</b></td>
     <td class="r num">${r.odds.toFixed(2)}</td><td class="r num">${(100 * r.fair_prob).toFixed(1)} %</td>
     <td class="r num pos">+${r.value_pct.toFixed(1)} %</td>
+    <td class="r num" title="${esc(Object.entries(r.strength_parts || {}).map(([k, v]) => `${STR_NAMES[k] || k} ${v}`).join(" · "))}">${r.strength ? r.strength + "/10" : "–"}</td>
     <td class="r num ${r.clv_pct > 0 ? "pos" : r.clv_pct < 0 ? "neg" : ""}">${r.clv_pct == null ? (r.started ? "ingen stängning" : "väntar") : (r.clv_pct > 0 ? "+" : "") + r.clv_pct.toFixed(2) + " %"}</td></tr>`).join("");
   return `<div class="card mt"><h2 class="sec">Konsensusmotorns skuggbeslut <span class="n">${R.length}</span></h2>
     <div class="note" style="margin:0 0 10px">Beslut motorn hade fattat om marknaden varit släppt: Kambis odds mot de skarpa källornas rättvisa sannolikhet. CLV = odds × Pinnacles stängning − 1 (fylls i efter avspark). Inga pengar, ingen bokföring.</div>
-    <div class="tablewrap"><table><tr><th>Match</th><th>Marknad</th><th>Spelval</th><th class="r">Odds</th><th class="r">Rättvis</th><th class="r">Värde</th><th class="r">CLV</th></tr>${rows}</table></div></div>`;
+    <div class="tablewrap"><table><tr><th>Match</th><th>Marknad</th><th>Spelval</th><th class="r">Odds</th><th class="r">Rättvis</th><th class="r">Värde</th><th class="r">Styrka</th><th class="r">CLV</th></tr>${rows}</table></div></div>`;
 }
 
 // Props: DraftKings mot Kambi på rättade linjer = det oberoende beviset bakom grinden (återanvänder mvmHtml).
@@ -1045,6 +1066,7 @@ function render() {
   document.getElementById("modell").innerHTML = splitHtml(data.suggestions)
     + ledgerHtml(data.recommended_ledger || {total: {}, by_market: {}, curve: [], calibration: []}, data.recommended || [], false, true)
     + consHtml(data.consensus || [])
+    + funnelHtml(data.funnel)
     + (data.dk_vs_market ? dkHtml(data.dk_vs_market) : "")
     + mvmHtml(data.model_vs_market);
   document.getElementById("skugga").innerHTML = ledgerHtml(data.shadow_ledger, data.shadow || [], true)

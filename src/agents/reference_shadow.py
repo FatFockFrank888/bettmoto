@@ -188,10 +188,11 @@ def record_match(db: DatabaseManager, book: RefBook, sport: str, match_id: str, 
     main_ok = {ln.market for ln in lines if ln.is_main_line
                and "pinnacle" in by_key.get(_key(ln.market, ln.side, ln.line), {})
                and ce.agree(by_key.get(_key(ln.market, ln.side, ln.line), {}))}
-    counts = {"refs": len(refs), "candidates": 0, "disagree": 0, "with_ref": 0, "suggested": 0, "withdrawn": 0}
+    counts = {"refs": len(refs), "candidates": 0, "disagree": 0, "with_ref": 0, "suggested": 0, "withdrawn": 0,
+              "ref_match": int(bool(refs)), "fair_ok": 0, "decisions": 0}
     fair: dict[tuple, Optional[float]] = {}
     best: dict[str, tuple[float, Any, float, dict]] = {}
-    best_market: dict[str, tuple[float, Any, float]] = {}
+    best_market: dict[str, tuple[float, Any, float, dict]] = {}
     for ln in lines:
         k = _key(ln.market, ln.side, ln.line)
         fairs = by_key.get(k)
@@ -206,6 +207,7 @@ def record_match(db: DatabaseManager, book: RefBook, sport: str, match_id: str, 
         if p is None:
             counts["disagree"] += len(fairs) >= 2
             continue
+        counts["fair_ok"] += 1
         value = ln.best_price * p - 1
         if REF_VALUE_MIN <= value <= REF_VALUE_MAX:
             db.upsert_ref_candidate({"match_id": match_id, "sport": sport, "market": ln.market, "side": ln.side,
@@ -216,7 +218,7 @@ def record_match(db: DatabaseManager, book: RefBook, sport: str, match_id: str, 
             counts["candidates"] += 1
         if ce.eligible(value, p, ln.is_main_line, sport, ln.best_price):
             if ln.market not in best_market or value > best_market[ln.market][0]:
-                best_market[ln.market] = (value, ln, p)
+                best_market[ln.market] = (value, ln, p, fairs)
             if ctx and f"{sport}:{ln.market}" in ctx.live:
                 dim = ce.dimension(sport, ln.market)
                 if dim not in best or value > best[dim][0]:
@@ -225,13 +227,18 @@ def record_match(db: DatabaseManager, book: RefBook, sport: str, match_id: str, 
         db.append_ref_track([{"match_id": match_id, "sport": sport, "market": ln.market, "side": ln.side,
                               "line": ln.line, "kambi_odds": ln.best_price, "cons_fair": p, "start_time": st,
                               "pin_fair": by_key.get(_key(ln.market, ln.side, ln.line), {}).get("pinnacle")}
-                             for _v, ln, p in best_market.values()], now=now)
+                             for _v, ln, p, _f in best_market.values()], now=now)
     # Motorns beslut i skugga (grindens underlag): första spelbara utfallet per marknad, med priset just då.
-    for value, ln, p in best_market.values():
+    hours = None if start is None else (start - now).total_seconds() / 3600.0
+    counts["decisions"] = len(best_market)
+    for value, ln, p, fairs in best_market.values():
+        k = _key(ln.market, ln.side, ln.line)
+        sh = ce.strength(value, ln.best_price, fairs, pin_limit.get(k), open_by_key.get(k),
+                         [pr for _bm, pr in ln.prices], hours, sport)
         db.insert_engine_shadow({"match_id": match_id, "sport": sport, "market": ln.market, "side": ln.side,
                                  "line": ln.line, "odds": ln.best_price, "fair_prob": p,
-                                 "value_pct": round(100 * value, 3), "is_main": ln.is_main_line, "start_time": st},
-                                now=now)
+                                 "value_pct": round(100 * value, 3), "is_main": ln.is_main_line, "start_time": st,
+                                 "strength": sh["score"], "strength_parts": sh["parts"]}, now=now)
     if ctx is None:
         return counts
     if start is not None and start <= now:
@@ -242,9 +249,8 @@ def record_match(db: DatabaseManager, book: RefBook, sport: str, match_id: str, 
     from src.sheets_sync.webhook_sender import suggest_bet
     for value, ln, p, fairs in best.values():
         k = _key(ln.market, ln.side, ln.line)
-        hours = None if start is None else (start - now).total_seconds() / 3600.0
         st_info = ce.strength(value, ln.best_price, fairs, pin_limit.get(k), open_by_key.get(k),
-                              [pr for _bm, pr in ln.prices], hours)
+                              [pr for _bm, pr in ln.prices], hours, sport)
         d = _decision(sport, match_id, match_name, names, st, ln, p, fairs, weights, ctx.bankroll_sek, st_info)
         if suggest_bet(d, db, telegram_token=ctx.telegram_token, telegram_chat_id=ctx.telegram_chat_id,
                        engine="konsensus") == "SUGGESTED":
@@ -367,10 +373,11 @@ def collect(db: DatabaseManager, now: Optional[datetime] = None, book: Optional[
                              "suggested": 0, "withdrawn": 0, "errors": 0}
     import time
     timing: dict[str, float] = {}
+    fun: dict[str, dict[str, int]] = {s: {} for s in sports}      # trattmätning per sport (sajtens "Var försvinner volymen")
     for sport in sports:
         t_sport = time.monotonic()
         if sport == "soccer":
-            _collect_soccer(db, book, now, ctx, total)
+            _collect_soccer(db, book, now, ctx, total, fun["soccer"])
             timing[sport] = round(time.monotonic() - t_sport, 1)
             continue
         for kkey in (("atp", "wta") if sport == "tennis" else (sport,)):
@@ -381,6 +388,7 @@ def collect(db: DatabaseManager, now: Optional[datetime] = None, book: Optional[
                 log.exception("Referenser: kunde inte hämta %s-matcher.", kkey)
                 total["errors"] += 1
                 continue
+            _fun_add(fun[sport], upcoming=len(upcoming), kambi_matches=len(kambi_matches))
             if not kambi_matches:
                 continue
             for m in upcoming:
@@ -403,12 +411,18 @@ def collect(db: DatabaseManager, now: Optional[datetime] = None, book: Optional[
                     c = record_match(db, book, sport, m.event_id, mname, name_a, name_b, m.start_time, lines, now,
                                      espn_id=espn_id, ctx=ctx)
                     total["matches"] += 1
+                    _fun_add(fun[sport], kambi_lines=1, **{k: c[k] for k in _FUN_KEYS})
                     for k in ("refs", "with_ref", "candidates", "disagree", "suggested", "withdrawn"):
                         total[k] += c[k]
                 except Exception:
                     log.exception("Referenser: fel i %s %s - fortsätter.", kkey, m.event_id)
                     total["errors"] += 1
         timing[sport] = round(time.monotonic() - t_sport, 1)
+    for s, d in fun.items():
+        try:
+            db.set_setting(f"cons_funnel|{s}", json.dumps({"at": now.isoformat(), **d}))
+        except Exception:
+            log.exception("Kunde inte spara trattmätningen för %s.", s)
     try:
         db.prune_ref_track(now)
     except Exception:
@@ -425,8 +439,16 @@ def collect(db: DatabaseManager, now: Optional[datetime] = None, book: Optional[
     return total
 
 
+_FUN_KEYS = ("ref_match", "with_ref", "fair_ok", "candidates", "decisions", "suggested")
+
+
+def _fun_add(fun: dict[str, int], **kv: int) -> None:
+    for k, v in kv.items():
+        fun[k] = fun.get(k, 0) + int(v)
+
+
 def _collect_soccer(db: DatabaseManager, book: RefBook, now: datetime, ctx: Optional[EngineCtx],
-                    total: dict[str, Any]) -> None:
+                    total: dict[str, Any], fun: Optional[dict[str, int]] = None) -> None:
     """Fotboll: Kambis matcher (alla ligor, utan e-sport) som har en skarp referens (Pinnacle eller
     DraftKings i bulk) - först då hämtas Kambis priser (sparar anrop). Match-id 'k<Kambi-id>'."""
     from src.data_fetchers import kambi_football as kf
@@ -444,6 +466,8 @@ def _collect_soccer(db: DatabaseManager, book: RefBook, now: datetime, ctx: Opti
                      for q in refs.values())]
     total["soccer_kambi_events"] = len(events)
     total["soccer_with_ref"] = len(wanted)
+    fun = fun if fun is not None else {}
+    _fun_add(fun, upcoming=len(events), kambi_matches=len(events), ref_events=len(wanted))
     import time
     t0 = time.monotonic()
     for ev in wanted[:SOCCER_MAX_EVENTS]:
@@ -459,6 +483,7 @@ def _collect_soccer(db: DatabaseManager, book: RefBook, now: datetime, ctx: Opti
             c = record_match(db, book, "soccer", f"k{ev.event_id}", f"{ev.home} – {ev.away}", ev.home, ev.away,
                              ev.start, lines, now, ctx=ctx)
             total["matches"] += 1
+            _fun_add(fun, kambi_lines=1, **{k: c[k] for k in _FUN_KEYS})
             for k in ("refs", "with_ref", "candidates", "disagree", "suggested", "withdrawn"):
                 total[k] += c[k]
         except Exception:

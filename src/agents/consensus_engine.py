@@ -126,11 +126,21 @@ def eligible(value: float, p: float, is_main: bool, sport: str = "", odds: Optio
 # engine_shadow/utfall när data finns) - ändra dem då, aldrig på känsla.
 STRENGTH_WEIGHTS = {"sources": 0.30, "edge": 0.25, "move": 0.20, "price": 0.10, "time": 0.10, "odds": 0.05}
 _EDGE_CURVE = ((0.0, 0.10), (0.02, 0.30), (0.03, 0.70), (0.045, 1.0), (0.06, 1.0), (0.08, 0.55), (0.10, 0.30))
+# Sportprofiler (2026-12-05). Fotbollens värden är de ursprungliga. Övriga sporter har bredare värdetak (15 %) och
+# oddsintervall (favoriter i tennis/NBA), annars samma form - ANTAGANDEN tills CLV per poängnivå kalibrerar dem.
+STRENGTH_PROFILES = {
+    "soccer": {"edge": _EDGE_CURVE, "odds": ((1.40, 0.6), (1.60, 1.0), (3.50, 1.0), (6.00, 0.3)),
+               "time_full": 8.0, "time_min": 24.0},
+    "default": {"edge": _EDGE_CURVE + ((0.15, 0.10),),
+                "odds": ((1.15, 0.5), (1.40, 0.9), (1.60, 1.0), (3.50, 1.0), (6.00, 0.5), (10.0, 0.2)),
+                "time_full": 6.0, "time_min": 24.0},
+    "tennis": {"edge": _EDGE_CURVE + ((0.15, 0.10),),
+               "odds": ((1.15, 0.5), (1.40, 0.9), (1.60, 1.0), (3.50, 1.0), (6.00, 0.5), (10.0, 0.2)),
+               "time_full": 4.0, "time_min": 24.0},
+}
 LIQUIDITY_FULL = 3000.0         # Pinnacles insatstak som räknas som full likviditet
 MOVE_FULL = 0.03                # referensens rörelse (sannolikhet) som ger yttersta poäng åt endera hållet
 PRICE_GAP_BAD = 0.08            # bästa Kambi-priset så mycket över övriga bolag = ensamt avvikande pris
-TIME_FULL_H = 8.0
-TIME_MIN_H = 24.0
 
 
 def _interp(x: float, pts: tuple) -> float:
@@ -148,9 +158,11 @@ def _clamp(x: float) -> float:
 
 def strength(value: float, odds: float, fairs: dict[str, float], pin_limit: Optional[float] = None,
              open_fairs: Optional[dict[str, Optional[float]]] = None,
-             kambi_prices: Optional[list[float]] = None, hours_left: Optional[float] = None) -> dict:
+             kambi_prices: Optional[list[float]] = None, hours_left: Optional[float] = None,
+             sport: str = "soccer") -> dict:
     """Returnerar {"score": 1-10, "parts": {del: 1-10}}. Saknad uppgift ger neutral delpoäng (0.5), aldrig
     straff eller bonus - så ett spel inte får höga poäng på något som inte är mätt."""
+    prof = STRENGTH_PROFILES.get(sport) or STRENGTH_PROFILES["default"]
     vals = [v for v in fairs.values() if v is not None]
     n = len(vals)
     spread = (max(vals) - min(vals)) if n >= 2 else 0.0
@@ -160,7 +172,7 @@ def strength(value: float, odds: float, fairs: dict[str, float], pin_limit: Opti
     liq = 0.40 if pin_limit is None else _clamp(pin_limit / LIQUIDITY_FULL)
     c_sources = 0.75 * count_s + 0.25 * liq
 
-    c_edge = _interp(value, _EDGE_CURVE)
+    c_edge = _interp(value, prof["edge"])
 
     moves = [fairs[s] - o for s, o in (open_fairs or {}).items() if o is not None and fairs.get(s) is not None]
     # Referensen har rört sig MOT vårt spel (sannolikheten upp sedan öppning) = bekräftelse; bort = värdet smälter.
@@ -177,12 +189,12 @@ def strength(value: float, odds: float, fairs: dict[str, float], pin_limit: Opti
 
     if hours_left is None:
         c_time = 0.5
-    elif hours_left <= TIME_FULL_H:
+    elif hours_left <= prof["time_full"]:
         c_time = 1.0
     else:
-        c_time = _clamp(1.0 - 0.6 * (hours_left - TIME_FULL_H) / (TIME_MIN_H - TIME_FULL_H))
+        c_time = _clamp(1.0 - 0.6 * (hours_left - prof["time_full"]) / (prof["time_min"] - prof["time_full"]))
 
-    c_odds = _interp(odds, ((1.40, 0.6), (1.60, 1.0), (3.50, 1.0), (6.00, 0.3)))
+    c_odds = _interp(odds, prof["odds"])
 
     parts = {"sources": c_sources, "edge": c_edge, "move": c_move, "price": c_price, "time": c_time, "odds": c_odds}
     total = sum(STRENGTH_WEIGHTS[k] * v for k, v in parts.items())

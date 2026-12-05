@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -275,6 +275,7 @@ def _sport_payload(db: DatabaseManager, sport: str, live_scores: list[ef.LiveSco
         "recommended": [{**_bet_to_json(r), "category": r["category"]} for r in sorted(
             as_settled_rows(rows), key=lambda r: (r.get("start_time") or "", r["created_at"]), reverse=True)[:300]],
         "consensus": _consensus_status(db, sport, now),
+        "funnel": _funnel_status(db, sport),
         # Props: DraftKings mot Kambi på rättade linjer (samma uträkning som modell mot marknad) - det
         # oberoende beviset bakom grinden. 'model' = DraftKings, 'market' = Kambi.
         "dk_vs_market": (model_vs_market(db.get_line_snapshots(sport=f"{sport}_dk"))
@@ -328,7 +329,8 @@ def _engine_shadow_rows(db: DatabaseManager, sport: str, now: datetime, limit: i
             out.append({"match_name": name, "market": r["market"], "selection": pick, "odds": r["odds"],
                         "book": c.get("book"), "fair_prob": round(r["fair_prob"], 4),
                         "value_pct": r["value_pct"], "start_time": r.get("start_time"),
-                        "decided_at": r["first_at"], "clv_pct": clv, "started": start is not None and start <= now})
+                        "decided_at": r["first_at"], "clv_pct": clv, "started": start is not None and start <= now,
+                        "strength": r.get("strength"), "strength_parts": _loads(r.get("strength_parts"), {})})
         return out
     except Exception:
         log.exception("Konsensusmotorns skuggbeslut kunde inte byggas för %s.", sport)
@@ -338,6 +340,34 @@ def _engine_shadow_rows(db: DatabaseManager, sport: str, now: datetime, limit: i
 _CONS_SPORT = {"nba": "nba", "nhl": "nhl", "tennis": "tennis", "soccer": "soccer", "props": "props", "nhlprops": "nhlprops"}
 _PROPS_CONS = ("props", "nhlprops")     # referens = DraftKings (src/agents/props_reference.py)
 _PROPS_MARKETS = {"props": ("pts", "reb", "ast", "fg3m", "pr", "pa", "ra", "pra"), "nhlprops": ("sog", "ppp")}
+
+
+def _gate_pace(shadow: list[dict[str, Any]], market: str, n: int, now: datetime, window_days: int = 7) -> dict[str, Any]:
+    """Framstegsraden mot släpp: beslut som väntar på stängning (pending), tempo (nya beslut per dygn, senaste
+    veckan) och grov prognos för dagar kvar till GATE_MIN_N. Prognosen bygger på tempot och säger inget om CLV."""
+    from src.agents.consensus_engine import GATE_MIN_N
+    from src.database.db_manager import parse_utc
+    rows = [r for r in shadow if r["market"] == market]
+    pending = sum(1 for r in rows if (parse_utc(r.get("start_time")) or now) > now)
+    firsts = [t for t in (parse_utc(r["first_at"]) for r in rows) if t is not None]
+    if not firsts:
+        return {"pending": 0, "per_day": None, "eta_days": None}
+    days = min(window_days, max((now - min(firsts)).total_seconds() / 86400.0, 1.0))
+    recent = sum(1 for t in firsts if t >= now - timedelta(days=window_days))
+    per_day = recent / days
+    left = max(GATE_MIN_N - n - pending, 0)
+    eta = 0.0 if left == 0 else (round(left / per_day, 1) if per_day > 0 else None)
+    return {"pending": pending, "per_day": round(per_day, 1), "eta_days": eta}
+
+
+def _funnel_status(db: DatabaseManager, sport: str) -> Optional[dict[str, Any]]:
+    """Senaste referensrundans tratt för sporten (reference_shadow.collect sparar den): var matcher och linjer
+    försvinner på vägen mot ett motorbeslut. Enheter: matcher t.o.m. 'ref_match', därefter linjer, sist marknader."""
+    try:
+        return json.loads(db.get_setting(f"cons_funnel|{sport}") or "null")
+    except Exception:
+        log.exception("Trattmätningen kunde inte läsas för %s.", sport)
+        return None
 
 
 def _consensus_status(db: DatabaseManager, sport: str, now: datetime) -> list[dict[str, Any]]:
@@ -353,14 +383,17 @@ def _consensus_status(db: DatabaseManager, sport: str, now: datetime) -> list[di
         markets = (("x12", "spreads", "totals") if sport == "soccer" else _PROPS_MARKETS.get(sport)
                    or ("h2h", "spreads", "totals"))
         clvs = gate_clvs(db, now)
+        shadow = [r for r in db.get_engine_shadow() if r["sport"] == sport]
         for m in markets:
             xs = [x for _t, x in clvs.get(f"{sport}:{m}", [])]
             n = len(xs)
             avg = sum(xs) / n if n else None
             se = ((sum((x - avg) ** 2 for x in xs) / (n - 1)) ** 0.5 / n ** 0.5) if n > 1 else None
+            pace = _gate_pace(shadow, m, n, now)
             out.append({"market": m, "n": n, "avg_pct": round(100 * avg, 2) if avg is not None else None,
                         "se_pct": round(100 * se, 2) if se is not None else None, "live": f"{sport}:{m}" in live,
-                        "need_n": GATE_MIN_N, "need_t": GATE_T})
+                        "need_n": GATE_MIN_N, "need_t": GATE_T,
+                        "t": round(avg / se, 2) if avg is not None and se else None, **pace})
         return out
     except Exception:
         log.exception("Konsensusläget kunde inte byggas för %s.", sport)

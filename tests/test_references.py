@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import json
+
 import pytest
 
 from src.agents import consensus_engine as ce
@@ -193,7 +195,8 @@ def test_record_and_clv(tmp_path):
                   _ref("pinnacle", "h2h", "b", None, 0.50), _ref("draftkings", "h2h", "b", None, 0.49)])
     t1 = T0 - timedelta(hours=6)
     c = rs.record_match(db, book, "nba", "401", "A at H", "H", "A", T0, lines, t1, espn_id="401")
-    assert c == {"refs": 4, "candidates": 1, "disagree": 0, "with_ref": 2, "suggested": 0, "withdrawn": 0}
+    assert c == {"refs": 4, "candidates": 1, "disagree": 0, "with_ref": 2, "suggested": 0, "withdrawn": 0,
+                 "ref_match": 1, "fair_ok": 2, "decisions": 1}
     cand = db.get_ref_candidates()
     p = ce.fair_prob({"pinnacle": 0.50, "draftkings": 0.51}, ce.SOURCE_PRIOR, True)
     assert 0.50 < p < 0.505                      # viktat mot Pinnacle
@@ -371,3 +374,82 @@ def test_closed_market_needs_new_evidence(tmp_path):
     assert rs.update_gates(db, T0 + timedelta(hours=61)) == {"nba:h2h"}
     assert rs.update_gates(db, T0 + timedelta(days=30)) == set()
     assert rs.update_gates(db, T0 + timedelta(days=30, minutes=30)) == set()
+
+
+def test_shadow_decision_and_suggestion_carry_strength(tmp_path):
+    db = DatabaseManager(str(tmp_path / "t.db"))
+    lines = [_line("h2h", "a", None, 2.15, 0.46), _line("h2h", "b", None, 1.75, 0.54)]
+    book = _Book([_ref("pinnacle", "h2h", "a", None, 0.50), _ref("draftkings", "h2h", "a", None, 0.505),
+                  _ref("pinnacle", "h2h", "b", None, 0.50), _ref("draftkings", "h2h", "b", None, 0.495)])
+    ctx = rs.EngineCtx(weights=dict(ce.SOURCE_PRIOR), live={"nba:h2h"}, bankroll_sek=10000)
+    c = rs.record_match(db, book, "nba", "401", "A at H", "H", "A", T0, lines, T0 - timedelta(hours=5), ctx=ctx)
+    # trattmätning: räknarna för varje steg finns
+    assert c["ref_match"] == 1 and c["fair_ok"] >= 1 and c["decisions"] == 1 and c["suggested"] == 1
+    sh = db.get_engine_shadow()[0]
+    assert 1 <= sh["strength"] <= 10 and json.loads(sh["strength_parts"])["sources"] >= 1
+    row = next(r for r in db.get_bets_for_match("401") if r["status"] == "SUGGESTED")
+    a = json.loads(row["analysis_json"])
+    assert a["strength"] == sh["strength"] and set(a["strength_parts"]) == set(ce.STRENGTH_WEIGHTS)
+
+
+def test_withdrawal_reason_includes_strength(tmp_path):
+    db = DatabaseManager(str(tmp_path / "t.db"))
+    lines = [_line("h2h", "a", None, 2.15, 0.46), _line("h2h", "b", None, 1.75, 0.54)]
+    book = _Book([_ref("pinnacle", "h2h", "a", None, 0.50), _ref("draftkings", "h2h", "a", None, 0.505),
+                  _ref("pinnacle", "h2h", "b", None, 0.50), _ref("draftkings", "h2h", "b", None, 0.495)])
+    ctx = rs.EngineCtx(weights=dict(ce.SOURCE_PRIOR), live={"nba:h2h"}, bankroll_sek=10000)
+    t1 = T0 - timedelta(hours=5)
+    rs.record_match(db, book, "nba", "401", "A at H", "H", "A", T0, lines, t1, ctx=ctx)
+    lines2 = [_line("h2h", "a", None, 2.00, 0.49), _line("h2h", "b", None, 1.85, 0.51)]
+    rs.record_match(db, book, "nba", "401", "A at H", "H", "A", T0, lines2, t1 + timedelta(hours=1), ctx=ctx)
+    row = next(r for r in db.get_bets_for_match("401") if r["market"] == "h2h")
+    assert row["status"] == "WITHDRAWN" and "[styrka vid förslag:" in row["withdraw_reason"]
+
+
+def test_engine_shadow_migration_adds_strength_columns(tmp_path):
+    import sqlite3
+    p = tmp_path / "old.db"
+    con = sqlite3.connect(p)
+    con.execute("CREATE TABLE engine_shadow (match_id TEXT NOT NULL, sport TEXT NOT NULL, market TEXT NOT NULL, "
+                "side TEXT NOT NULL, line_key INTEGER NOT NULL, line REAL, odds REAL NOT NULL, fair_prob REAL NOT NULL, "
+                "value_pct REAL NOT NULL, is_main INTEGER NOT NULL DEFAULT 1, first_at TEXT NOT NULL, start_time TEXT, "
+                "PRIMARY KEY (match_id, market))")
+    con.execute("INSERT INTO engine_shadow VALUES ('m','nba','h2h','a',-999999,NULL,2.0,0.5,3.0,1,'2026-12-01T00:00:00+00:00',NULL)")
+    con.commit(); con.close()
+    db = DatabaseManager(str(p))                         # init_schema migrerar den gamla tabellen
+    row = db.get_engine_shadow()[0]
+    assert row["strength"] is None and row["strength_parts"] is None
+
+
+def test_gate_pace_eta():
+    from src import site_export as se
+    now = T0
+    shadow = [{"market": "h2h", "first_at": (now - timedelta(days=2, hours=i)).isoformat(),
+               "start_time": (now - timedelta(days=1)).isoformat()} for i in range(10)]
+    shadow += [{"market": "h2h", "first_at": now.isoformat(), "start_time": (now + timedelta(hours=3)).isoformat()}] * 2
+    p = se._gate_pace(shadow, "h2h", n=8, now=now)
+    assert p["pending"] == 2 and p["per_day"] > 0
+    assert p["eta_days"] == pytest.approx((50 - 8 - 2) / p["per_day"], abs=0.1)
+    assert se._gate_pace([], "h2h", 0, now) == {"pending": 0, "per_day": None, "eta_days": None}
+    assert se._gate_pace(shadow, "h2h", n=48, now=now)["eta_days"] == 0.0
+
+
+def test_collect_saves_funnel_per_sport(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from src.data_fetchers import espn_fetcher as ef
+    db = DatabaseManager(str(tmp_path / "t.db"))
+    lines = [_line("h2h", "a", None, 2.15, 0.46), _line("h2h", "b", None, 1.75, 0.54)]
+    book = _Book([_ref("pinnacle", "h2h", "a", None, 0.50), _ref("draftkings", "h2h", "a", None, 0.505),
+                  _ref("pinnacle", "h2h", "b", None, 0.50), _ref("draftkings", "h2h", "b", None, 0.495)])
+    m = SimpleNamespace(event_id="401", name="A at H", start_time=T0,
+                        competitors=[{"name": "H", "home_away": "home"}, {"name": "A", "home_away": "away"}])
+    m2 = SimpleNamespace(event_id="402", name="C at D", start_time=T0,
+                         competitors=[{"name": "D", "home_away": "home"}, {"name": "C", "home_away": "away"}])
+    monkeypatch.setattr(ef, "fetch_upcoming_matches", lambda *a, **k: [m, m2])
+    monkeypatch.setattr(rs.kambi, "fetch_matches", lambda *a, **k: ["kambi-event"])
+    monkeypatch.setattr(rs.kambi, "find_lines", lambda km, a, b, *args, **k: lines if a == "H" else [])
+    rs.collect(db, now=T0 - timedelta(hours=5), book=book, sports=("nba",))
+    f = json.loads(db.get_setting("cons_funnel|nba"))
+    # 2 kommande matcher, bara en hittades hos Kambi, den hade referens och gav ett motorbeslut
+    assert (f["upcoming"], f["kambi_matches"], f["kambi_lines"], f["ref_match"], f["decisions"]) == (2, 1, 1, 1, 1)
+    assert f["with_ref"] == 2 and f["fair_ok"] == 2 and "at" in f

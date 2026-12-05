@@ -54,3 +54,15 @@ def test_closer_to_kickoff_not_worse():
 
 def test_weights_sum_to_one():
     assert abs(sum(ce.STRENGTH_WEIGHTS.values()) - 1.0) < 1e-9
+
+
+def test_soccer_profile_unchanged_and_other_sports_differ():
+    soccer = _s()                                    # standardprofil = fotboll, samma värden som före sportprofilerna
+    assert soccer == _s(sport="soccer")
+    # 8 h före start: fotboll full tidspoäng; tennis (4 h) har redan börjat tappa
+    assert _s(hours_left=8.0, sport="soccer")["parts"]["time"] == 10
+    assert _s(hours_left=8.0, sport="tennis")["parts"]["time"] < 10
+    # tennis-favorit (odds 1.25) är inte straffad som i fotboll (där ligger intervallet 1.40-6.00)
+    assert _s(odds=1.25, sport="tennis")["parts"]["odds"] > _s(odds=1.25, sport="soccer")["parts"]["odds"]
+    # värde 13 %: inom andra sporters tak (15 %), men fortfarande lågt poängsatt
+    assert _s(value=0.13, sport="nba")["parts"]["edge"] <= 3
