@@ -285,6 +285,30 @@ def mode_grade(db: DatabaseManager, webhook_url: Optional[str], webhook_secret: 
         log.exception("grade: resultatbesked kunde inte skickas - försöker igen nästa körning.")
 
 
+def mode_manual_grade(db: DatabaseManager, webhook_url: Optional[str], webhook_secret: Optional[str],
+                      telegram_token: Optional[str], telegram_chat_id: Optional[str]) -> None:
+    """Manuell rättning av ETT spel (src/manual_grade.py) - indata som MANUAL_*-miljövariabler från
+    arbetsflödet manual-grade.yml. Misslyckas (exit 1) om spelet inte pekas ut entydigt."""
+    from src.manual_grade import manual_grade
+    from src.notifications.result_notifier import flush_results
+    from src.sheets_sync.suggestion_sync import sync_suggestions
+
+    def num(name: str) -> Optional[int]:
+        v = (os.environ.get(name) or "").strip()
+        return int(v) if v else None
+    res = manual_grade(db, os.environ.get("MANUAL_MATCH") or "", os.environ.get("MANUAL_MARKET") or None,
+                       num("MANUAL_HOME"), num("MANUAL_AWAY"), os.environ.get("MANUAL_STATUS") or None,
+                       webhook_url=webhook_url, webhook_secret=webhook_secret)
+    log.info("manual-grade: %s", res["msg"])
+    if not res["ok"]:
+        raise SystemExit(f"manual-grade: {res['msg']}")
+    for fn in (lambda: sync_suggestions(db, webhook_url, webhook_secret), lambda: flush_results(db, telegram_token, telegram_chat_id)):
+        try:
+            log.info("manual-grade: %s", fn())
+        except Exception:
+            log.exception("manual-grade: efterarbete misslyckades - tas av nästa ordinarie körning.")
+
+
 def mode_build_site(
     db: DatabaseManager, webhook_url: Optional[str] = None, take_secret: Optional[str] = None,
     out_dir: str = "site",
@@ -1573,7 +1597,7 @@ def _record_health(db: DatabaseManager, nba_counts: dict, tennis_counts: dict,
 def main() -> None:
     load_dotenv()
     parser = argparse.ArgumentParser(description="BettMoto - kvantitativ sportbettingmotor")
-    parser.add_argument("--mode", choices=["live", "grade", "update-db", "process-taken", "build-site", "poll-telegram", "daily-summary", "ref-report"], required=True)
+    parser.add_argument("--mode", choices=["live", "grade", "update-db", "process-taken", "build-site", "poll-telegram", "daily-summary", "ref-report", "manual-grade"], required=True)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -1657,6 +1681,8 @@ def main() -> None:
         log.info("referensrapport: %s", json.dumps(clv_report(db), ensure_ascii=False))
         from src.agents.reference_shadow import track_report
         log.info("fördröjning (fotboll): %s", json.dumps(track_report(db), ensure_ascii=False))
+    elif args.mode == "manual-grade":
+        mode_manual_grade(db, webhook_url, webhook_secret, telegram_token, telegram_chat_id)
     elif args.mode == "build-site":
         mode_build_site(db, webhook_url=webhook_url, take_secret=os.environ.get("TAKE_SECRET") or None)
     elif args.mode == "daily-summary":

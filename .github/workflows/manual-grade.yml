@@ -1,0 +1,71 @@
+name: Manuell rättning
+
+# Rättar ETT spel för hand när den automatiska rättningen inte hittar matchen (mindre ligor).
+# Körs från GitHub -> Actions -> "Manuell rättning" -> Run workflow. Se src/manual_grade.py.
+on:
+  workflow_dispatch:
+    inputs:
+      match:
+        description: "Del av matchnamnet, t.ex. Penafiel"
+        required: true
+      market:
+        description: "Marknad (valfritt, t.ex. x12) - krävs om matchen har flera öppna spel"
+        required: false
+      home:
+        description: "Hemmamål efter 90 min (fotboll)"
+        required: false
+      away:
+        description: "Bortamål efter 90 min (fotboll)"
+        required: false
+      status:
+        description: "Alternativt utfall utan resultat: WON, LOST eller VOID (alla sporter)"
+        required: false
+
+# Samma grupp som övriga körningar - ingen får skriva databas-cachen samtidigt.
+concurrency:
+  group: bettmoto-run
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  grade:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Installera beroenden
+        run: pip install -r requirements.txt
+
+      - name: Återställ databas från cache
+        uses: actions/cache/restore@v4
+        with:
+          path: data/betting_engine.db
+          key: bettmoto-db-${{ github.run_id }}
+          restore-keys: |
+            bettmoto-db-
+
+      - name: Rätta spelet
+        env:
+          MANUAL_MATCH: ${{ inputs.match }}
+          MANUAL_MARKET: ${{ inputs.market }}
+          MANUAL_HOME: ${{ inputs.home }}
+          MANUAL_AWAY: ${{ inputs.away }}
+          MANUAL_STATUS: ${{ inputs.status }}
+          GOOGLE_SHEETS_WEBHOOK_URL: ${{ secrets.GOOGLE_SHEETS_WEBHOOK_URL }}
+          WEBHOOK_SHARED_SECRET: ${{ secrets.WEBHOOK_SHARED_SECRET }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python main.py --mode manual-grade
+
+      - name: Spara databas till cache
+        if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: data/betting_engine.db
+          key: bettmoto-db-${{ github.run_id }}

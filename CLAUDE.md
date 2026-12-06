@@ -26,7 +26,7 @@ Kod och workflows hänvisar till "CLAUDE.md avsnitt N" - numren gäller fortfara
 | §13, §17, §25, §26 | [tennis.md](docs/reference/tennis.md) |
 | §20, §23, §32 | [props.md](docs/reference/props.md) |
 | §22 | [nhl.md](docs/reference/nhl.md) |
-| §24, §30, §31 | [fotboll.md](docs/reference/fotboll.md) |
+| §24, §30, §31, §33 | [fotboll.md](docs/reference/fotboll.md) |
 | §27, §28, §29 | [konsensusmotor.md](docs/reference/konsensusmotor.md) |
 
 | Du ska... | Läs |
@@ -39,7 +39,7 @@ Kod och workflows hänvisar till "CLAUDE.md avsnitt N" - numren gäller fortfara
 | tennismodell, underlag, Pinnacle-backtest | [tennis.md](docs/reference/tennis.md) |
 | props (NBA, NHL, DraftKings-referens), props-grind (`outcome_gate`), insatstak 1 % | [props.md](docs/reference/props.md) |
 | NHL sidor/totaler | [nhl.md](docs/reference/nhl.md) |
-| fotboll (studien: modell mot stängning, prisfördröjning) | [fotboll.md](docs/reference/fotboll.md) |
+| fotboll (studien: modell mot stängning, prisfördröjning), reservkälla slutresultat (TheSportsDB), manuell rättning (`manual-grade`) | [fotboll.md](docs/reference/fotboll.md) |
 | konsensusmotorn, referenskällor, släpp/stäng per marknad (CLV; för props även utfallsbevis, se `props.md`) | [konsensusmotor.md](docs/reference/konsensusmotor.md) |
 
 Ny kunskap: skriv i rätt referensfil under nästa lediga avsnittsnummer (33, 34 ...), inte här. Rör det flera områden: skriv i filen för det primära området och lägg en hänvisning i den andra.

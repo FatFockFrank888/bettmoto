@@ -69,3 +69,15 @@ BettMoto referensfil (ICM lager 3). Avsnittsnumren är desamma som i koden och w
   "Pinnacle flyttat mot, Kambi kvar / följt / ifrån / stilla" - mäter fördröjningen live. Skuggläge, ingen beslutsändring än.
   Nästa (B3-B5): källtäckning (Smarkets-429, Polymarket), tätare fotbollsskanning, släpp av 1X2 när n >= 50.
 
+
+## 33. RESERVKÄLLA FÖR SLUTRESULTAT + MANUELL RÄTTNING (2026-12-06)
+- Orsak: Tondela - Penafiel (Liga Portugal 2, 2026-12-05) låg kvar som ÖPPET - ESPN:s fotbollstavla saknar mindre ligor.
+- `src/soccer_grader.py`: hittas matchen inte (eller saknar slutresultat) på ESPN slås den upp på TheSportsDB
+  (`TsdbSoccer`, `searchevents.php?e=Hemma_vs_Borta`, publika testnyckeln 123, ca 30 anrop/min; nyckeln 3 är avstängd).
+  Namnvarianter med och utan klubbprefix (CD de Tondela -> Tondela), samma koppling som ESPN (`match_side_map`, exakt EN
+  träff, avspark inom 3 h) och bara status FT. AET/PEN/uppskjuten/saknat resultat -> ingen rättning (aldrig gissat).
+  Verifierat live: Tondela - Penafiel 1-1. Gratis dagslistan (`eventsday`) ger bara 3 matcher och används inte.
+- Manuell rättning: GitHub -> Actions -> "Manuell rättning" (`.github/workflows/manual-grade.yml`, `src/manual_grade.py`,
+  `main.py --mode manual-grade`). Indata: matchnamn (delsträng), ev. marknad, slutresultat hemma/borta (fotboll, 90 min -> samma
+  `settle()`) ELLER status WON/LOST/VOID (alla sporter). Rättar bara om exakt ETT öppet spel matchar. Samma bokföring som
+  automatiken (databas, Sheets-GRADE, Telegram-besked, synk av modellens bokföring).
