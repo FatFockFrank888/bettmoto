@@ -85,7 +85,8 @@ def _review_open(db: DatabaseManager, match_id: str, names: dict[str, str], line
                  fair: dict[tuple, Optional[float]], sources: dict[tuple, dict[str, float]], ctx: EngineCtx,
                  counts: dict) -> None:
     """Drar tillbaka motorns öppna förslag som inte längre håller: linjen borta hos bolagen två körningar
-    i rad, minst två källor som är oense, eller värdet under WITHDRAW_VALUE. Saknade källor rör inget."""
+    i rad, eller oddset under förslagets "spelbar till" (min_odds). Källornas oenighet och värdet i sig drar inte
+    tillbaka (användarens regel 2026-12-08)."""
     from src.notifications.telegram_sender import format_withdrawal_text, send_text
     by_key = {_key(ln.market, ln.side, ln.line): ln for ln in lines}
     for row in db.get_bets_for_match(match_id):
@@ -103,12 +104,9 @@ def _review_open(db: DatabaseManager, match_id: str, names: dict[str, str], line
             db.set_setting(miss_key, str(misses))
             if misses >= 2:
                 reason = "linjen finns inte längre hos Paf, Svenska Spel eller ATG"
-        elif len(sources.get(k, {})) >= 2 and not ce.agree(sources[k]):
-            # Bara VERKLIG oenighet: en källa som saknas (t.ex. Pinnacle nere) är ett dataavbrott, inget bevis.
-            reason = "de skarpa källorna är inte längre överens"
-        elif fair.get(k) is not None and ln.best_price * fair[k] - 1 < ce.WITHDRAW_VALUE:
-            reason = (f"värdet nu {100 * (ln.best_price * fair[k] - 1):+.1f} % vid odds {ln.best_price:.2f} "
-                      f"(var {row['edge_pct']:.1f} % vid {row['odds']:.2f})")
+        elif row.get("min_odds") and ln.best_price < row["min_odds"] - 1e-9:
+            reason = (f"oddset {ln.best_price:.2f} är under spelbar till {row['min_odds']:.2f} "
+                      f"(var {row['odds']:.2f})")
         if ln is not None and db.get_setting(miss_key):
             db.set_setting(miss_key, "0")
         if reason:
@@ -124,7 +122,8 @@ def _review_open(db: DatabaseManager, match_id: str, names: dict[str, str], line
             log.warning("Konsensusförslag indraget: %s %s/%s - %s", match_id, row["market"], row["selection"], reason)
             if ctx.telegram_token and ctx.telegram_chat_id:
                 try:
-                    send_text(ctx.telegram_token, ctx.telegram_chat_id, format_withdrawal_text(row, reason))
+                    send_text(ctx.telegram_token, ctx.telegram_chat_id, format_withdrawal_text(row, reason),
+                              silent=True)
                 except Exception:
                     log.exception("Telegram-besked om indraget konsensusförslag misslyckades (%s).", match_id)
 

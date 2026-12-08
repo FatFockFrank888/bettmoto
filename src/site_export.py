@@ -233,10 +233,52 @@ def model_vs_market(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
             "by_market": {m: with_verdict(stats([r for r in snapshots if r["market"] == m])) for m in _markets(snapshots)}}
 
 
+def _row_id(r: dict[str, Any]) -> tuple[str, str, str]:
+    return str(r["match_id"]), r["market"], r["selection"]
+
+
+def _consensus_clvs(db: DatabaseManager, sport: str, rows: list[dict[str, Any]], now: datetime) -> dict[tuple, float]:
+    """CLV för konsensusmotorns förslag (engine = 'konsensus'): förslagets odds x Pinnacles stängning - 1,
+    ur ref_quotes (samma mått som släpp/stäng-grinden). Förslag på matcher som inte startat, eller utan färsk
+    Pinnacle-stängning, får ingen CLV. Fel ger tom dict - sajten bygger alltid klart."""
+    cons = [r for r in rows if r.get("engine") == "konsensus" and r.get("clv_pct") is None]
+    if not cons or sport not in _CONS_SPORT:
+        return {}
+    try:
+        from src.agents.reference_shadow import _close, _row_key
+        from src.database.db_manager import parse_utc
+        quotes: dict[tuple, list[dict]] = {}
+        for q in db.get_ref_quotes(sport):
+            quotes.setdefault((q["match_id"], q["market"], q["side"], q["line_key"]), []).append(q)
+        match_names = {c["match_id"]: c.get("match_name") or "" for c in db.get_ref_candidates(sport)}
+        out: dict[tuple, float] = {}
+        for r in cons:
+            start = parse_utc(r.get("start_time"))
+            if start is None or start > now:
+                continue
+            nm = match_names.get(str(r["match_id"])) or r.get("match_name") or ""
+            if " – " in nm:
+                home, _, away = nm.partition(" – ")
+            else:
+                away, _, home = nm.partition(" at ")
+            key = _row_key(r, {"a": home, "b": away})
+            if key is None:
+                continue
+            close = _close(quotes.get((str(r["match_id"]), *key), []), start).get("pinnacle")
+            if close is not None:
+                out[_row_id(r)] = round(100 * (float(r["odds"]) * close - 1), 2)
+        return out
+    except Exception:
+        log.exception("CLV för konsensusförslag kunde inte räknas för %s.", sport)
+        return {}
+
+
 def _sport_payload(db: DatabaseManager, sport: str, live_scores: list[ef.LiveScore], now: datetime) -> dict[str, Any]:
     snapshots = db.get_line_snapshots(sport=sport)
     clv_idx = _clv_index(snapshots)
     rows = [{**r, "clv_pct": clv_pct(r, clv_idx, now)} for r in db.get_recent_analyzed_matches(sport=sport, limit=1000)]
+    ref_clv = _consensus_clvs(db, sport, rows, now)
+    rows = [{**r, "clv_pct": r["clv_pct"] if r["clv_pct"] is not None else ref_clv.get(_row_id(r))} for r in rows]
     real = [r for r in rows if not r.get("is_shadow") and r["status"] not in ("EXPIRED", "WITHDRAWN")]
     shadow = [r for r in rows if r.get("is_shadow")]
     real.sort(key=lambda r: (_STATUS_ORDER.get(r["status"], 9), r.get("start_time") or "", r["created_at"]))

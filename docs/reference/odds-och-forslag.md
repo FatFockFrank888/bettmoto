@@ -68,6 +68,14 @@ BettMoto referensfil (ICM lager 3). Avsnittsnumren är desamma som i koden och w
   Ett indraget förslag räknas fortfarande i "ett spel per match och dimension" - inget nytt förslag
   i samma dimension (undviker förslag/indragning om vartannat).
 
+- **Ändrat 2026-12-08 (användarens beslut):** 68 % av fotbollsförslagen drogs tillbaka (79 av 116) och de indragna
+  gick lika bra som resten (+13 % ROI) - indragningen sparade inget men gav pling. Nu dras ett förslag tillbaka
+  BARA när oddset sjunkit under förslagets "spelbar till" (`min_odds`) eller linjen är borta (konsensus: två
+  körningar i rad). Matchspärr, anomali, edge under golvet och oenighet mellan källor stoppar bara NYA förslag.
+  Indragningsbeskedet i Telegram skickas tyst (`send_text(..., silent=True)`, ingen vibration/ljud).
+  Konsensusförslagens CLV mot Pinnacles stängning räknas i `site_export._consensus_clvs` och visas i
+  "Modellen"-bokföringen (`recommended_ledger.clv_*`).
+
 ## 21. TVÅ BOKFÖRINGAR: DINA SPEL OCH MODELLENS (2026-12-01)
 - Användaren: tagna spel = personlig bokföring; ALLA rekommenderade spel (tagna eller inte) = hur
   modellen presterar. Ej tagna (EXPIRED) och indragna (WITHDRAWN) förslag rättas därför också,

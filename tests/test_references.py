@@ -335,7 +335,7 @@ def test_no_withdrawal_when_one_source_is_down(tmp_path):
     assert c["withdrawn"] == 0
     book.quotes = [_ref("pinnacle", "h2h", "a", None, 0.40), _ref("draftkings", "h2h", "a", None, 0.50)]
     c = rs.record_match(db, book, "nba", "401", "m", "H", "A", T0, lines, T0 - timedelta(hours=4), ctx=ctx)
-    assert c["withdrawn"] == 1                                                   # verklig oenighet
+    assert c["withdrawn"] == 0      # oenighet ensam drar inte tillbaka (regel 2026-12-08: bara min-odds / linje borta)
 
 
 def test_line_missing_twice_before_withdrawal(tmp_path):

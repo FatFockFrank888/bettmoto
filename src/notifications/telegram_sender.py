@@ -193,9 +193,12 @@ def format_withdrawal_text(row: dict, reason: str) -> str:
             f"Skäl: {reason}\nTa inte spelet. \"Ta spelet\" på det här förslaget avvisas nu.")
 
 
-def send_text(token: str, chat_id: str, text: str, post: PostFn = http_post_json) -> bool:
-    resp = post(TELEGRAM_API.format(token=token, method="sendMessage"),
-                {"chat_id": chat_id, "text": text, "disable_web_page_preview": True})
+def send_text(token: str, chat_id: str, text: str, post: PostFn = http_post_json, silent: bool = False) -> bool:
+    """silent=True: meddelandet kommer fram men utan ljud/vibration (Telegrams disable_notification)."""
+    payload = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
+    if silent:
+        payload["disable_notification"] = True
+    resp = post(TELEGRAM_API.format(token=token, method="sendMessage"), payload)
     return resp is not None and not (isinstance(resp, dict) and resp.get("ok") is False)
 
 

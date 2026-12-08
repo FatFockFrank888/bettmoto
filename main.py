@@ -456,7 +456,7 @@ def _review_open_suggestions(db: DatabaseManager, match_id: str, decisions: list
             log.warning("Förslag indraget: %s %s/%s - %s", match_id, row["market"], row["selection"], reason)
             if telegram_token and telegram_chat_id:
                 try:   # ett Telegram-fel får inte stoppa prövningen av matchens övriga förslag
-                    send_text(telegram_token, telegram_chat_id, format_withdrawal_text(row, reason))
+                    send_text(telegram_token, telegram_chat_id, format_withdrawal_text(row, reason), silent=True)
                 except Exception:
                     log.exception("Telegram-besked om indraget förslag kunde inte skickas (%s).", match_id)
     except Exception:
