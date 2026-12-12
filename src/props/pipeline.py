@@ -19,6 +19,7 @@ bara skuggspel för laget (modellen vet inte hur minuterna omfördelas än - gis
 from __future__ import annotations
 
 import logging
+import math
 import zlib
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -123,7 +124,8 @@ def _stake_cap(d: DecisionResult, bankroll_sek: float) -> DecisionResult:
     if d.edge_pct > PROPS_EDGE_HIGH:
         return d.model_copy(update={"stealth_status": "REJECT_ANOMALY", "stake_sek": 0.0})
     cap = PROPS_MAX_BANKROLL_PCT * bankroll_sek
-    stake = min(d.stake_sek, max(MIN_STAKE_SEK, round(cap / STAKE_ROUND_SEK) * STAKE_ROUND_SEK))
+    # floor, not round: a rounded-up cap (275 -> 300) would break the 1 % props cap (2026-12-12)
+    stake = min(d.stake_sek, max(MIN_STAKE_SEK, math.floor(cap / STAKE_ROUND_SEK) * STAKE_ROUND_SEK))
     return d.model_copy(update={"stake_sek": float(stake)})
 
 

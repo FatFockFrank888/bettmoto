@@ -107,8 +107,12 @@ def kelly_stake(p: float, odds: float, bankroll: float) -> float:
     f = (p * odds - 1) / (odds - 1)
     if f <= 0:
         return 0.0
-    raw = min(FRACTIONAL_KELLY * f, MAX_BANKROLL_PCT) * bankroll
-    return float(max(100, round(raw / 50) * 50))
+    cap = MAX_BANKROLL_PCT * bankroll
+    raw = min(FRACTIONAL_KELLY * f * bankroll, cap)
+    stake = round(raw / 50) * 50
+    if stake > cap:                      # rounding up must not break the 2.5 % cap (2026-12-12): round down
+        stake = math.floor(cap / 50) * 50
+    return float(max(100, stake))
 
 
 def eligible(value: float, p: float, is_main: bool, sport: str = "", odds: Optional[float] = None) -> bool:

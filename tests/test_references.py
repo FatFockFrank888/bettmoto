@@ -254,6 +254,8 @@ def test_kelly_stake():
     assert ce.kelly_stake(0.50, 2.10, 10000) == 100          # 0.2 x 0.0455 x 10000 = 91 -> lägst 100
     assert ce.kelly_stake(0.50, 1.90, 10000) == 0.0
     assert ce.kelly_stake(0.70, 2.00, 10000) == 250          # taket 2.5 %
+    assert ce.kelly_stake(0.70, 2.00, 11000) == 250          # tak 275: 300 vore över taket -> nedåt
+    assert ce.kelly_stake(0.70, 2.00, 13000) == 300          # tak 325: 300 under taket, oförändrat
 
 
 def test_gate_transition():

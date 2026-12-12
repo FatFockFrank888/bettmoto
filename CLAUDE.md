@@ -6,7 +6,7 @@ Byggs fasvis (FAS 1–7); varje fas verifieras innan nästa påbörjas.
 ## Icke förhandlingsbara regler
 Full text och motiveringar: [grundregler.md](docs/reference/grundregler.md) (auktoritativ - detta är bara minneskroken).
 - **Noll-hallucination**: saknas statistik, odds, biometri eller skadestatus efter alla källor -> logga och avbryt (`RETURN NULL`). Gissa aldrig.
-- **Risk**: 0.20 Fractional Kelly, max 2.5 % av bankrullen per spel (props 1 %), insats `max(100, round(stake / 50) * 50)`. Devig ALLA odds före jämförelse. En källa som avviker kraftigt från de andra = datafel, inget spel.
+- **Risk**: 0.20 Fractional Kelly, max 2.5 % av bankrullen per spel (props 1 %), insats `max(100, round(stake / 50) * 50)`, avrundat nedåt om uppåt skulle gå över taket (2026-12-12). Devig ALLA odds före jämförelse. En källa som avviker kraftigt från de andra = datafel, inget spel.
 - **Inget Anthropic API i drift**: Agent 1 och 3 är gratis, deterministisk Python. Återinför bara om användaren uttryckligen ber om det.
 - **All tid i UTC** (enda undantag: STAT-API:s ET-baserade `day`-fält för NBA back-to-back).
 - **Hemligheter och databas aldrig i git**: `.env`/nycklar och `data/betting_engine.db` committas aldrig (repot är publikt).
