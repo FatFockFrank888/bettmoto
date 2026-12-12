@@ -23,8 +23,13 @@ EPS = 1e-9
 
 
 def devig(odds: Optional[Sequence[float]]) -> Optional[tuple[float, ...]]:
+    """Same rule as live (grundregler.md): power for three-way (1X2, as kambi_football/references do),
+    multiplicative for two-way. Before 2026-12-12 the backtest used multiplicative for 1X2 too."""
     if not odds:
         return None
+    if len(odds) == 3:
+        from src.data_fetchers.references import devig_power
+        return tuple(devig_power(list(odds)))
     inv = [1.0 / o for o in odds]
     s = sum(inv)
     return tuple(v / s for v in inv)

@@ -25,9 +25,13 @@ def test_parse_csv_reads_results_closing_odds_and_two_date_formats():
     assert a["country"] == "ENG" and a["season"] == "2425"
 
 
-def test_devig_multiplicative():
-    p = devig((2.0, 3.5, 4.0))
-    assert abs(sum(p) - 1) < 1e-12 and p[0] > p[1] > p[2]
+def test_devig_follows_live_rule():
+    from src.data_fetchers.references import devig_power
+    p = devig((2.0, 3.5, 4.0))                      # three-way: power, like live 1X2
+    assert abs(sum(p) - 1) < 1e-9 and p[0] > p[1] > p[2]
+    assert all(abs(a - b) < 1e-12 for a, b in zip(p, devig_power([2.0, 3.5, 4.0])))
+    q = devig((1.9, 2.0))                           # two-way: multiplicative
+    assert abs(q[0] - (1 / 1.9) / (1 / 1.9 + 1 / 2.0)) < 1e-12
 
 
 def test_score_matrix_and_markets_are_consistent():

@@ -11,6 +11,7 @@ Telegram-meddelandet):
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -18,6 +19,8 @@ from zoneinfo import ZoneInfo
 from src.database.db_manager import DatabaseManager, parse_utc
 from src.notifications.telegram_sender import SITE_URL  # en enda källa för sajtens adress
 from src.site_export import ledger, model_vs_market
+
+log = logging.getLogger(__name__)
 _SWE = ZoneInfo("Europe/Stockholm")
 _SPORT_LABEL = {"nba": "🏀 NBA", "tennis": "🎾 Tennis", "props": "🎯 Props", "nhl": "🏒 NHL", "nhlprops": "🏒 NHL-props",
                 "soccer": "⚽ Fotboll"}
@@ -84,7 +87,7 @@ def build_summary(db: DatabaseManager, now: Optional[datetime] = None) -> str:
         lines.append("Konsensusmotorn släppt: " + (", ".join(live) if live else
                                                   "inga marknader än (kräver 50 skuggspel med CLV > 2 SE)"))
     except Exception:
-        pass
+        log.exception("Dagsammanfattning: konsensusraderna kunde inte byggas - skickas utan dem.")
     from src.notifications.health import health_line
     lines.append(health_line(db, now))
     lines.append(f"Öppna appen: {SITE_URL}")
