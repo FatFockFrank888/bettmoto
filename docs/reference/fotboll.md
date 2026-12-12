@@ -19,6 +19,8 @@ BettMoto referensfil (ICM lager 3). Avsnittsnumren är desamma som i koden och w
   2026-27) eller med annan data - studien körs om med samma skript. Prisskillnader mellan snittpris och
   Pinnacle är prisjakt/CLV och strider mot stealth-regeln - inte en väg vi tar.
 
+**Omkörning 2026-12-12 efter devig-bytet** (backtestens 1X2 deviggas nu med power som live, tvåvägs multiplikativt): 1X2 modell mot marknad -0,0210 ± 0,0048 (förut -0,0205 ± 0,0044), Ö/U oförändrat -0,0113; rena modellspel 1X2 värde mot Pinnacles stängning -7,6 % (förut -6,5 %), ROI oförändrad -9,3 %. Slutsatsen står: modellen slår inte stängningen, blandningsvikt 0.
+
 ## 30. KONSENSUSMOTORN FAS C: FOTBOLLSSIDOR (2026-12-01)
 - **Matchkälla = Kambi** (`src/data_fetchers/kambi_football.py`): alla fotbollsmatcher inom 24 h utom
   e-sport (~60 av ~150 är e-sport, verifierat live). "Full Time" = 1X2 över 90 min, "Asian Handicap"
