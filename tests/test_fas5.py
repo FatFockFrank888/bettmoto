@@ -1056,3 +1056,28 @@ def test_mode_live_tennis_prefers_live_tennis_api_over_fallback_resolver(tmp_pat
     assert len(calls) == 2   # båda spelarnas h2h
     assert all(c["model_prob"] is not None for c in calls)   # nådde evaluate_bet med grass/best_of=5
     assert calls[0]["analysis"]["context"] == {"tournament": "One vs Two", "surface": "grass", "best_of": 5}
+
+
+def _h2h_comp(a, a_won, b):
+    return {"competitors": [{"athlete": {"displayName": a}, "winner": a_won},
+                            {"athlete": {"displayName": b}, "winner": not a_won}]}
+
+
+def test_h2h_ambiguous_surname_is_void_not_a_guess():
+    from src.grader import _grade_h2h_winner
+    comp = _h2h_comp("Serena Williams", True, "Venus Williams")
+    out = _grade_h2h_winner(comp, "Williams", 2.0, 100.0)
+    assert out.status == "VOID" and "tvetydigt" in out.note
+
+
+def test_h2h_exact_full_name_wins_over_substring_hit():
+    from src.grader import _grade_h2h_winner
+    comp = _h2h_comp("Serena Williams", True, "Venus Williams")
+    assert _grade_h2h_winner(comp, "Serena Williams", 2.0, 100.0).status == "WON"
+    assert _grade_h2h_winner(comp, "Venus Williams", 2.0, 100.0).status == "LOST"
+
+
+def test_h2h_unique_surname_still_grades():
+    from src.grader import _grade_h2h_winner
+    comp = _h2h_comp("Novak Djokovic", True, "Carlos Alcaraz")
+    assert _grade_h2h_winner(comp, "Djokovic", 1.8, 100.0).status == "WON"

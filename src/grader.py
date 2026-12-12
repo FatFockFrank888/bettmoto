@@ -128,6 +128,18 @@ def _grade_h2h_winner(comp: dict, selection: str, odds: float, stake_sek: float)
                 f"({', '.join(n for n, _ in names)}) - troligen ett namnavvikelse mellan "
                 "oddskälla och ESPN. Granska manuellt istället för att gissa.",
         )
+    if len(matched) > 1:
+        # Delsträngsmatchning kan träffa BÅDA deltagarna (t.ex. enbart efternamn "Williams" i en match mellan
+        # två Williams). Ett exakt namn går först; är det fortfarande tvetydigt graderas inget - VOID + notis.
+        exact = [m for m in matched if normalize_name(m[0]) == normalize_name(selection)]
+        if len(exact) == 1:
+            matched = exact
+        else:
+            return GradeOutcome(
+                status="VOID", profit_sek=0.0,
+                note=f"'{selection}' matchar flera deltagare ({', '.join(n for n, _ in matched)}) - "
+                    "tvetydigt namn, graderas inte på gissning. Granska manuellt.",
+            )
     _, selection_won = matched[0]
     if selection_won:
         return GradeOutcome(status="WON", profit_sek=stake_sek * (odds - 1.0))
